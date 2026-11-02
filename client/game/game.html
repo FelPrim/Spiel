@@ -31,17 +31,26 @@
             <ul id="participants-list"></ul>
         </div>
 
-        <div id="orders-panel">
-            <div id="orders-header">Приказы</div>
-            <div id="invest-status" hidden>
-                <span class="invest-label">Инвестиции:</span>
-                <input type="text" inputmode="numeric" autocomplete="off"
-                       id="invest-amount" value="0">
-                <span class="invest-unit">₵</span>
-                <span id="invest-count">0 тайл(ов)</span>
-                <button id="invest-clear" type="button">Очистить</button>
-            </div>
-            <ul id="orders-list"></ul>
+		<div id="orders-panel">
+			<div id="orders-header">Приказы</div>
+			<div id="orders-warning" hidden>Вы не инвестируете в провинции</div>
+			<div id="invest-status" hidden>
+				<div class="invest-row">
+					<span class="invest-label">Инвестиции:</span>
+					<input type="text" inputmode="numeric" autocomplete="off"
+						   id="invest-amount" value="0" readonly>
+					<span class="invest-unit">₵</span>
+					<span id="invest-count">0 тайл(ов)</span>
+				</div>
+				<div class="invest-row">
+					<span class="invest-label">Оставить в казне:</span>
+					<input type="text" inputmode="decimal" autocomplete="off"
+						   id="keep-amount" value="0">
+					<span class="invest-unit">₵</span>
+					<button id="invest-clear" type="button">Очистить</button>
+				</div>
+			</div>
+			<ul id="orders-list"></ul>
             <div id="orders-buttons">
                 <button id="order-buy-btn" type="button">Купить войска</button>
                 <button type="button" data-mode="invest"         id="mode-invest">Инвестиции (E)</button>

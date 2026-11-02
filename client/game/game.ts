@@ -62,8 +62,10 @@ const ordersButtonsEl = requireEl<HTMLDivElement>('orders-buttons');
 
 const investStatusEl  = requireEl<HTMLDivElement>('invest-status');
 const investAmountEl  = requireEl<HTMLInputElement>('invest-amount');
+const keepAmountEl    = requireEl<HTMLInputElement>('keep-amount');
 const investCountEl   = requireEl<HTMLSpanElement>('invest-count');
 const investClearEl   = requireEl<HTMLButtonElement>('invest-clear');
+const ordersWarningEl = requireEl<HTMLDivElement>('orders-warning');
 
 const troopModal      = requireEl<HTMLDivElement>('troop-modal');
 const troopOverlayEl  = requireEl<HTMLDivElement>('troop-overlay');
@@ -156,6 +158,7 @@ let modeSelection: ModeSelection = { tiles: [] };
  * или «Сбросить все приказы».
  */
 let investmentTiles: Set<number> = new Set();
+let keepAmount = 0;
 
 /** Цвета подсветки тайлов для пошаговых режимов. */
 const HL_GREEN     = '#22c55e';   // источник / from
@@ -607,20 +610,31 @@ function describeOrder(o: Order): string {
     }
 }
 
+function renderWarning(): void {
+    if (!currentState || yourCountryIdx == null || isOrderingBlocked()) {
+        ordersWarningEl.hidden = true;
+        return;
+    }
+    const investing = investedAmount() > 0 && investmentTiles.size > 0;
+    ordersWarningEl.hidden = investing;
+}
+
 function renderInvestStatus(): void {
     investStatusEl.hidden = false;
     investCountEl.textContent = `${investmentTiles.size} тайл(ов)`;
+    investAmountEl.readOnly = true;
+    investAmountEl.value = String(investedAmount());
+
     const blocked = isOrderingBlocked();
-    investAmountEl.disabled = blocked;
+    keepAmountEl.disabled = blocked;
     investClearEl.disabled = blocked;
 }
 
 function renderOrders(): void {
     const blocked = isOrderingBlocked();
 
-    // Подрезаем invest-сумму, если бюджет съеден другими приказами.
-    // Делаем это ДО рендера списка, чтобы описание Order 1 было свежим.
-    reconcileInvestBudget();
+    syncInvestOrder();
+    renderWarning();
 
     ordersListEl.innerHTML = '';
     if (pendingOrders.length === 0) {
@@ -1075,42 +1089,69 @@ backBtn.addEventListener('click', () => navigateBy(-1));
 const INF_COST = 1;
 const CAN_COST = 3;
 
-function spentTreasury(): number {
+function r3(x: number): number {
+    return Math.round(x * 1000) / 1000;
+}
+
+/** Суммарная стоимость всех pending Order 4. */
+function spentArmy(): number {
     let s = 0;
     for (const o of pendingOrders) {
-        if (o.type === 1) s += o.investments;
-        else if (o.type === 3) s += o.gift;
-        else if (o.type === 4) s += o.infantry * INF_COST + o.cannons * CAN_COST;
+        if (o.type === 4) s += o.infantry * INF_COST + o.cannons * CAN_COST;
     }
     return s;
 }
 
-function availableTreasury(): number {
-    if (!currentState || yourCountryIdx == null) return 0;
-    const me = currentState.countries[yourCountryIdx];
-    if (!me) return 0;
-    return Math.max(0, Math.round((me.treasury - spentTreasury()) * 1000) / 1000);
-}
-
-/** Максимум, который можно вложить сейчас (за вычетом не-invest приказов). */
-function maxInvestAmount(): number {
-    if (!currentState || yourCountryIdx == null) return 0;
-    const me = currentState.countries[yourCountryIdx];
-    if (!me) return 0;
-    let spent = 0;
+/** Суммарная величина всех pending Order 3. */
+function spentGifts(): number {
+    let s = 0;
     for (const o of pendingOrders) {
-        if (o.type === 1) continue;
-        else if (o.type === 3) spent += o.gift;
-        else if (o.type === 4) spent += o.infantry * INF_COST + o.cannons * CAN_COST;
+        if (o.type === 3) s += o.gift;
     }
-    return Math.max(0, Math.floor(me.treasury - spent));
+    return s;
 }
 
 /**
- * Синхронизирует Order 1 в `pendingOrders` с текущим состоянием
- * `investmentTiles` + `#invest-amount`. В списке всегда ровно один
- * invest-черновик — даже если он тривиален (0 тайлов, 0 ₵).
- * Вызывается после любого изменения invest-состояния и при смене хода.
+ * Сумма, которая реально пойдёт в провинции: всё, что осталось после
+ * армии, подарков и зарезервированного keep. 0 при отсутствии страны.
+ */
+function investedAmount(): number {
+    if (!currentState || yourCountryIdx == null) return 0;
+    const me = currentState.countries[yourCountryIdx];
+    if (!me) return 0;
+    const raw = me.treasury - spentArmy() - spentGifts() - keepAmount;
+    return Math.max(0, r3(raw));
+}
+
+/**
+ * Что фактически спишется из казны в этом ходу. Order 1 учитывается
+ * только при наличии выбранных тайлов (иначе сервер его отбросит).
+ */
+function spentTreasury(): number {
+    return spentArmy() + spentGifts()
+        + (investmentTiles.size > 0 ? investedAmount() : 0);
+}
+
+/** Максимум на покупку войск (доп. расход, сверх уже купленного). */
+function maxForArmy(): number {
+    if (!currentState || yourCountryIdx == null) return 0;
+    const me = currentState.countries[yourCountryIdx];
+    if (!me) return 0;
+    return Math.max(0, r3(me.treasury - spentGifts() - keepAmount - spentArmy()));
+}
+
+/** Максимум на подарок (сверх уже выданных). */
+function maxForGift(): number {
+    if (!currentState || yourCountryIdx == null) return 0;
+    const me = currentState.countries[yourCountryIdx];
+    if (!me) return 0;
+    return Math.max(0, r3(me.treasury - spentArmy() - keepAmount - spentGifts()));
+}
+
+/**
+ * Пересобирает Order 1: investments всегда производны от казны,
+ * армии, подарков и keep. Вызывается из renderOrders и при каждом
+ * изменении pendingOrders / keep.
  */
 function syncInvestOrder(): void {
     for (let i = pendingOrders.length - 1; i >= 0; i--) {
@@ -1120,12 +1161,7 @@ function syncInvestOrder(): void {
     const me = currentState.countries[yourCountryIdx];
     if (!me) return;
 
-    const max = maxInvestAmount();
-    let amount = parseInt(investAmountEl.value, 10) || 0;
-    if (amount > max) {
-        amount = max;
-        investAmountEl.value = String(max);
-    }
+    const amount = investedAmount();
     const tiles: Tile[] = [];
     for (const id of investmentTiles) {
         const t = currentState.tiles[id];
@@ -1137,7 +1173,6 @@ function syncInvestOrder(): void {
 /** Очистить invest-черновик: тайлы + сумма. */
 function clearInvest(): void {
     investmentTiles.clear();
-    investAmountEl.value = '0';
     syncInvestOrder();
     applyModeHighlight();
     renderOrders();
@@ -1160,30 +1195,65 @@ function ordersForSend(): Order[] {
  * приказов (покупка войск, подарок). Вызывается из renderOrders перед
  * рендером списка.
  */
-function reconcileInvestBudget(): void {
-    if (isOrderingBlocked()) return;
-    const max = maxInvestAmount();
-    const raw = parseInt(investAmountEl.value, 10) || 0;
-    if (raw > max) {
-        investAmountEl.value = String(max);
-        for (let i = 0; i < pendingOrders.length; i++) {
-            const o = pendingOrders[i]!;
-            if (o.type === 1) {
-                pendingOrders[i] = { ...o, investments: max };
-                break;
-            }
-        }
-    }
-}
+//function reconcileInvestBudget(): void {
+//    if (isOrderingBlocked()) return;
+//    const max = maxInvestAmount();
+//    const raw = parseInt(investAmountEl.value, 10) || 0;
+//    if (raw > max) {
+//        investAmountEl.value = String(max);
+//        for (let i = 0; i < pendingOrders.length; i++) {
+//            const o = pendingOrders[i]!;
+//            if (o.type === 1) {
+//                pendingOrders[i] = { ...o, investments: max };
+//                break;
+//            }
+//        }
+//    }
+//}
 
 // ==================== Order 4 modal ====================
 
+let orderBuyLastEdited: 'inf' | 'can' | null = null;
+
+interface BuyClamped {
+    inf: number;
+    can: number;
+}
+
+/**
+ * Локальный клэмп: уменьшаем только то поле, которое пользователь
+ * редактировал последним (orderBuyLastEdited), относительно остатка
+ * бюджета после стоимости другого поля. Если lastEdited = null —
+ * приоритет у пехоты.
+ */
+function clampBuyValues(rawInf: number, rawCan: number): BuyClamped {
+    const avail = maxForArmy();
+    let inf = Math.max(0, Math.floor(rawInf));
+    let can = Math.max(0, Math.floor(rawCan));
+
+    if (inf * INF_COST + can * CAN_COST <= avail) {
+        return { inf, can };
+    }
+
+    if (orderBuyLastEdited === 'can') {
+        const remaining = Math.max(0, avail - inf * INF_COST);
+        can = Math.min(can, Math.floor(remaining / CAN_COST));
+    } else {
+        const remaining = Math.max(0, avail - can * CAN_COST);
+        inf = Math.min(inf, Math.floor(remaining / INF_COST));
+    }
+
+    return { inf, can };
+}
+
 function renderOrderBuyCost(): void {
-    const inf = sanitizeNumericInput(orderBuyInfEl);
-    const can = sanitizeNumericInput(orderBuyCanEl);
+    const rawInf = sanitizeNumericInput(orderBuyInfEl);
+    const rawCan = sanitizeNumericInput(orderBuyCanEl);
+    const { inf, can } = clampBuyValues(rawInf, rawCan);
     const cost = inf * INF_COST + can * CAN_COST;
+
     orderBuyCostEl.textContent = `Итого: ${cost} ₵`;
-    orderBuyOkEl.disabled = cost <= 0 || cost > availableTreasury();
+    orderBuyOkEl.disabled = (inf === 0 && can === 0);
 }
 
 function openOrderBuyModal(): void {
@@ -1191,20 +1261,65 @@ function openOrderBuyModal(): void {
     const me = currentState.countries[yourCountryIdx];
     if (!me) return;
 
-    const avail = availableTreasury();
+    const avail = maxForArmy();
     orderBuyBudgetEl.textContent = `Доступно из казны: ${avail} ₵`;
     orderBuyInfEl.value = '0';
     orderBuyCanEl.value = '0';
+    orderBuyLastEdited = null;
     renderOrderBuyCost();
     orderBuyModal.hidden = false;
     orderBuyInfEl.focus();
     orderBuyInfEl.select();
 }
 
-function closeOrderBuyModal(): void { orderBuyModal.hidden = true; }
+function closeOrderBuyModal(): void {
+    orderBuyModal.hidden = true;
+    orderBuyLastEdited = null;
+}
 
-orderBuyInfEl.addEventListener('input', () => { sanitizeNumericInput(orderBuyInfEl); renderOrderBuyCost(); });
-orderBuyCanEl.addEventListener('input', () => { sanitizeNumericInput(orderBuyCanEl); renderOrderBuyCost(); });
+function applyClampedBuyValues(): void {
+    const rawInf = sanitizeNumericInput(orderBuyInfEl);
+    const rawCan = sanitizeNumericInput(orderBuyCanEl);
+    const { inf, can } = clampBuyValues(rawInf, rawCan);
+    if (String(inf) !== orderBuyInfEl.value) orderBuyInfEl.value = String(inf);
+    if (String(can) !== orderBuyCanEl.value) orderBuyCanEl.value = String(can);
+    renderOrderBuyCost();
+}
+
+function submitOrderBuy(): void {
+    if (!currentState || yourCountryIdx == null) { closeOrderBuyModal(); return; }
+    const me = currentState.countries[yourCountryIdx];
+    if (!me) { closeOrderBuyModal(); return; }
+
+    const rawInf = sanitizeNumericInput(orderBuyInfEl);
+    const rawCan = sanitizeNumericInput(orderBuyCanEl);
+    const { inf, can } = clampBuyValues(rawInf, rawCan);
+
+    if (inf === 0 && can === 0) { closeOrderBuyModal(); return; }
+
+    pendingOrders.push({ type: 4, owner: me, infantry: inf, cannons: can });
+    renderOrders();
+    closeOrderBuyModal();
+}
+
+orderBuyInfEl.addEventListener('input', () => {
+    sanitizeNumericInput(orderBuyInfEl);
+    orderBuyLastEdited = 'inf';
+    renderOrderBuyCost();
+});
+orderBuyCanEl.addEventListener('input', () => {
+    sanitizeNumericInput(orderBuyCanEl);
+    orderBuyLastEdited = 'can';
+    renderOrderBuyCost();
+});
+orderBuyInfEl.addEventListener('blur', applyClampedBuyValues);
+orderBuyCanEl.addEventListener('blur', applyClampedBuyValues);
+orderBuyInfEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); submitOrderBuy(); }
+});
+orderBuyCanEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); submitOrderBuy(); }
+});
 
 orderBuyBtn.addEventListener('click', () => {
     if (isOrderingBlocked()) return;
@@ -1216,53 +1331,63 @@ ordersResetBtn.addEventListener('click', () => {
     openConfirmModal({
         title: 'Сбросить все приказы?',
         body: 'Будут удалены все приказы, включая инвестиции. Действие необратимо.',
-        onConfirm: () => {
-            pendingOrders = [];
-            investmentTiles.clear();
-            investAmountEl.value = '0';
-            syncInvestOrder();
-            modeSelection.tiles = [];
-            mapView.clearSelection();
-            mapView.clearHighlight();
-            renderOrders();
-            renderModeBar();
-        },
+		onConfirm: () => {
+			pendingOrders = [];
+			investmentTiles.clear();
+			keepAmount = 0;
+			keepAmountEl.value = '0';
+			syncInvestOrder();
+			modeSelection.tiles = [];
+			mapView.clearSelection();
+			mapView.clearHighlight();
+			renderOrders();
+			renderModeBar();
+		},
     });
 });
 orderBuyOverlay.addEventListener('click', closeOrderBuyModal);
 orderBuyCancelEl.addEventListener('click', closeOrderBuyModal);
 
-orderBuyOkEl.addEventListener('click', () => {
-    if (!currentState || yourCountryIdx == null) { closeOrderBuyModal(); return; }
-    const me = currentState.countries[yourCountryIdx];
-    if (!me) { closeOrderBuyModal(); return; }
+orderBuyOkEl.addEventListener('click', submitOrderBuy);
 
-    let inf = sanitizeNumericInput(orderBuyInfEl);
-    let can = sanitizeNumericInput(orderBuyCanEl);
-    const avail = availableTreasury();
-    let cost = inf * INF_COST + can * CAN_COST;
+investClearEl.addEventListener('click', clearInvest);
+keepAmountEl.addEventListener('input', () => {
+    let v = keepAmountEl.value.replace(/[^\d.]/g, '');
+    const parts = v.split('.');
+    if (parts.length > 2) v = parts[0] + '.' + parts.slice(1).join('');
+    if (v !== keepAmountEl.value) keepAmountEl.value = v;
 
-    if (cost > avail) {
-        can = Math.min(can, Math.floor(avail / CAN_COST));
-        cost = can * CAN_COST;
-        inf = Math.min(inf, Math.floor((avail - cost) / INF_COST));
-        cost = inf * INF_COST + can * CAN_COST;
-    }
-    if (inf === 0 && can === 0) { closeOrderBuyModal(); return; }
+    const raw = parseFloat(v);
+    keepAmount = Number.isFinite(raw) ? Math.max(0, raw) : 0;
 
-    pendingOrders.push({ type: 4, owner: me, infantry: inf, cannons: can });
-    renderOrders();
-    closeOrderBuyModal();
-});
-
-investAmountEl.addEventListener('input', () => {
-    sanitizeNumericInput(investAmountEl);
     syncInvestOrder();
     renderOrders();
 });
 
-investClearEl.addEventListener('click', clearInvest);
+keepAmountEl.addEventListener('blur', clampKeepAmount);
 
+keepAmountEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+        e.preventDefault();
+        clampKeepAmount();
+        keepAmountEl.blur();
+    }
+});
+
+function clampKeepAmount(): void {
+    if (!currentState || yourCountryIdx == null) return;
+    const me = currentState.countries[yourCountryIdx];
+    if (!me) return;
+    const max = Math.max(0, me.treasury - spentArmy() - spentGifts());
+    let v = parseFloat(keepAmountEl.value);
+    if (!Number.isFinite(v)) v = 0;
+    if (v < 0) v = 0;
+    if (v > max) v = max;
+    v = r3(v);
+    keepAmount = v;
+    keepAmountEl.value = String(v);
+    renderOrders();
+}
 
 // ==================== Troop modal (Orders 6/7/8) ====================
 
@@ -1342,6 +1467,9 @@ function closeMoneyModal(): void {
 }
 
 moneyInputEl.addEventListener('input', () => sanitizeNumericInput(moneyInputEl));
+moneyInputEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); moneyOkEl.click(); }
+});
 
 moneyOkEl.addEventListener('click', () => {
     if (!moneyModalConfig) { closeMoneyModal(); return; }
@@ -1658,7 +1786,7 @@ function handleGiftClick(tileId: number): void {
     );
     if (!recipient || recipient.id === me.id) return;
 
-    const avail = availableTreasury();
+    const avail = maxForGift();
     if (avail <= 0) return;
 
     openMoneyModal({
@@ -2003,17 +2131,19 @@ async function bootstrap(): Promise<void> {
             case 'countries':
                 break;
 
-            case 'gameStart':
-                void (async () => {
-                    const w = await fetchWhoami();
-                    if (w) {
-                        youAreHost = w.youAreHost;
-                        yourCountryIdx = w.yourCountryIdx;
-                        syncInvestOrder();
-                        renderAll();
-                    }
-                })();
-                break;
+			case 'gameStart':
+				void (async () => {
+					const w = await fetchWhoami();
+					if (w) {
+						youAreHost = w.youAreHost;
+						yourCountryIdx = w.yourCountryIdx;
+						keepAmount = 0;            // ← добавлено
+						keepAmountEl.value = '0';  // ← добавлено
+						syncInvestOrder();
+						renderAll();
+					}
+				})();
+				break;
 
             case 'hostChanged':
                 lastHost = data.host;
@@ -2023,11 +2153,12 @@ async function bootstrap(): Promise<void> {
                 })();
                 break;
 
-            case 'turnStarted':
-                myReady = false;
-                // Invest-черновик персистентен: сохраняем его, сбрасываем всё остальное.
-                pendingOrders = pendingOrders.filter(o => o.type === 1);
-                syncInvestOrder();
+			case 'turnStarted':
+				myReady = false;
+				keepAmount = 0;
+				keepAmountEl.value = '0';
+				pendingOrders = pendingOrders.filter(o => o.type === 1);
+				syncInvestOrder();
                 modeSelection.tiles = [];
                 closeAllOrderModals();
                 mapView.clearSelection();
@@ -2046,34 +2177,37 @@ async function bootstrap(): Promise<void> {
                 break;
 
             case 'turnResult': {
-                const wasAtEnd = viewingIndex === turns.length - 1;
+				const wasAtEnd = viewingIndex === turns.length - 1;
 
-                turns.push({
-                    turn: data.turn,
-                    movement: data.movementState,
-                    final: data.state,
-                    orders: data.orders ?? [],
-                });
+				turns.push({
+					turn: data.turn,
+					movement: data.movementState,
+					final: data.state,
+					orders: data.orders ?? [],
+				});
 
-                currentState = fromJSON(data.state);
-                parsedCache.clear();
+				currentState = fromJSON(data.state);
+				parsedCache.clear();                          // ← остаётся
 
-                if (wasAtEnd) viewingIndex = turns.length - 1;
+				if (wasAtEnd) viewingIndex = turns.length - 1;
 
-                accumulatedOrders = [];
-                // Invest-черновик персистентен: сохраняем, пересинхронизируем
-                // owner-ссылки (currentState уже заменён выше).
-                pendingOrders = pendingOrders.filter(o => o.type === 1);
-                syncInvestOrder();
-                myReady = false;
-                modeSelection.tiles = [];
-                closeAllOrderModals();
-                mapView.clearSelection();
-                mapView.clearHighlight();
+				accumulatedOrders = [];
+				// Invest-черновик персистентен: сохраняем, пересинхронизируем
+				// owner-ссылки (currentState уже заменён выше).
+				// keep — НЕ персистентен, сбрасываем в 0.
+				keepAmount = 0;                               // ← добавлено
+				keepAmountEl.value = '0';                     // ← добавлено
+				pendingOrders = pendingOrders.filter(o => o.type === 1);
+				syncInvestOrder();
+				myReady = false;
+				modeSelection.tiles = [];
+				closeAllOrderModals();
+				mapView.clearSelection();
+				mapView.clearHighlight();
 
-                renderAll();
-                break;
-            }
+				renderAll();
+				break;
+			}
 
             case 'historyInfo':
                 break;
