@@ -97,14 +97,33 @@
         <div class="order-modal-box">
             <div class="modal-title" id="troop-title">—</div>
             <div class="modal-subtitle" id="troop-max">—</div>
-            <label class="modal-field">
-                Пехота:
-                <input type="text" inputmode="numeric" autocomplete="off" id="troop-inf" value="0">
-            </label>
-            <label class="modal-field">
-                Пушки:
-                <input type="text" inputmode="numeric" autocomplete="off" id="troop-can" value="0">
-            </label>
+
+            <div id="troop-inf-group" class="troop-group">
+                <div class="troop-group-label">Пехота</div>
+                <label class="modal-field">
+                    Шт.:
+                    <input type="text" inputmode="numeric" autocomplete="off" id="troop-inf" value="0">
+                </label>
+                <label class="modal-field">
+                    %:
+                    <input type="text" inputmode="decimal" autocomplete="off" id="troop-inf-pct" value="0.0">
+                </label>
+                <input type="range" id="troop-inf-slider" min="0" max="100" step="0.1" value="0" tabindex="-1">
+			</div>
+
+            <div id="troop-can-group" class="troop-group">
+                <div class="troop-group-label">Пушки</div>
+                <label class="modal-field">
+                    Шт.:
+                    <input type="text" inputmode="numeric" autocomplete="off" id="troop-can" value="0">
+                </label>
+                <label class="modal-field">
+                    %:
+                    <input type="text" inputmode="decimal" autocomplete="off" id="troop-can-pct" value="0.0">
+                </label>
+                <input type="range" id="troop-can-slider" min="0" max="100" step="0.1" value="0" tabindex="-1">
+			</div>
+
             <div class="modal-buttons">
                 <button id="troop-ok" class="modal-ok" type="button">OK</button>
                 <button id="troop-cancel" type="button">Отмена</button>

@@ -71,10 +71,16 @@ const troopModal      = requireEl<HTMLDivElement>('troop-modal');
 const troopOverlayEl  = requireEl<HTMLDivElement>('troop-overlay');
 const troopTitleEl    = requireEl<HTMLDivElement>('troop-title');
 const troopMaxEl      = requireEl<HTMLDivElement>('troop-max');
-const troopInfEl      = requireEl<HTMLInputElement>('troop-inf');
-const troopCanEl      = requireEl<HTMLInputElement>('troop-can');
-const troopOkEl       = requireEl<HTMLButtonElement>('troop-ok');
-const troopCancelEl   = requireEl<HTMLButtonElement>('troop-cancel');
+const troopInfGroupEl    = requireEl<HTMLDivElement>('troop-inf-group');
+const troopCanGroupEl    = requireEl<HTMLDivElement>('troop-can-group');
+const troopInfEl         = requireEl<HTMLInputElement>('troop-inf');
+const troopCanEl         = requireEl<HTMLInputElement>('troop-can');
+const troopInfPctEl      = requireEl<HTMLInputElement>('troop-inf-pct');
+const troopCanPctEl      = requireEl<HTMLInputElement>('troop-can-pct');
+const troopInfSliderEl   = requireEl<HTMLInputElement>('troop-inf-slider');
+const troopCanSliderEl   = requireEl<HTMLInputElement>('troop-can-slider');
+const troopOkEl          = requireEl<HTMLButtonElement>('troop-ok');
+const troopCancelEl      = requireEl<HTMLButtonElement>('troop-cancel');
 
 const moneyModal      = requireEl<HTMLDivElement>('money-modal');
 const moneyOverlayEl  = requireEl<HTMLDivElement>('money-overlay');
@@ -917,6 +923,16 @@ function sanitizeNumericInput(el: HTMLInputElement): number {
     return Number.isFinite(n) ? n : 0;
 }
 
+/** Как sanitizeNumericInput, но разрешает одну десятичную точку. */
+function sanitizeDecimalInput(el: HTMLInputElement): number {
+    let v = el.value.replace(/[^\d.]/g, '');
+    const parts = v.split('.');
+    if (parts.length > 2) v = parts[0] + '.' + parts.slice(1).join('');
+    if (v !== el.value) el.value = v;
+    const n = parseFloat(v);
+    return Number.isFinite(n) ? n : 0;
+}
+
 // ==================== Модалки: общие ====================
 
 function anyModalOpen(): boolean {
@@ -1394,10 +1410,10 @@ function clampKeepAmount(): void {
 interface TroopModalConfig {
     title: string;
     subtitle: string;
-    maxInf: number;
-    maxCan: number;
-    defaultInf?: number;
-    defaultCan?: number;
+    maxInf: number;    // свободная пехота (потолок поля «шт.»)
+    maxCan: number;    // свободные пушки
+    totalInf: number;  // всего пехоты в тайле (база для %)
+    totalCan: number;  // всего пушек в тайле
     onSubmit: (inf: number, can: number) => void;
 }
 
@@ -1407,11 +1423,33 @@ function openTroopModal(cfg: TroopModalConfig): void {
     troopModalConfig = cfg;
     troopTitleEl.textContent = cfg.title;
     troopMaxEl.textContent = cfg.subtitle;
-    troopInfEl.value = String(cfg.defaultInf ?? 0);
-    troopCanEl.value = String(cfg.defaultCan ?? 0);
+
+    troopInfGroupEl.hidden = cfg.totalInf <= 0;
+    troopCanGroupEl.hidden = cfg.totalCan <= 0;
+
+    // Дефолт: вся свободная пехота, если есть; иначе все свободные пушки.
+    let inf = 0, can = 0;
+    if (cfg.maxInf > 0) inf = cfg.maxInf;
+    else if (cfg.maxCan > 0) can = cfg.maxCan;
+
+    troopInfEl.value = String(inf);
+    troopCanEl.value = String(can);
+
+    syncTroopFromUnits('inf');
+    syncTroopFromUnits('can');
+
     troopModal.hidden = false;
-    troopInfEl.focus();
-    troopInfEl.select();
+    // Фокус — на то поле, чей дефолт был выбран:
+    // - при maxInf > 0 это пехота;
+    // - при maxInf === 0, maxCan > 0 — пушки (даже если группа пехоты
+    //   видима: totalInf > 0, но вся занята другими приказами).
+    if (cfg.maxInf > 0) {
+        troopInfEl.focus();
+        troopInfEl.select();
+    } else if (cfg.maxCan > 0) {
+        troopCanEl.focus();
+        troopCanEl.select();
+    }
 }
 
 function closeTroopModal(): void {
@@ -1419,22 +1457,168 @@ function closeTroopModal(): void {
     troopModal.hidden = true;
 }
 
-troopInfEl.addEventListener('input', () => sanitizeNumericInput(troopInfEl));
-troopCanEl.addEventListener('input', () => sanitizeNumericInput(troopCanEl));
+/** Обновляет % и slider по значению поля «шт.» (units — источник истины). */
+function syncTroopFromUnits(which: 'inf' | 'can'): void {
+    const cfg = troopModalConfig;
+    if (!cfg) return;
+    const total = which === 'inf' ? cfg.totalInf : cfg.totalCan;
+    const free  = which === 'inf' ? cfg.maxInf   : cfg.maxCan;
+    const unitsEl  = which === 'inf' ? troopInfEl       : troopCanEl;
+    const pctEl    = which === 'inf' ? troopInfPctEl    : troopCanPctEl;
+    const sliderEl = which === 'inf' ? troopInfSliderEl : troopCanSliderEl;
 
-troopOkEl.addEventListener('click', () => {
+    const units = Math.max(0, Math.min(Math.floor(parseFloat(unitsEl.value) || 0), free));
+    const pct = total > 0 ? units / total * 100 : 0;
+    const freePct = total > 0 ? free / total * 100 : 0;
+
+    pctEl.value = pct.toFixed(1);
+    sliderEl.value = String(Math.min(pct, freePct));
+    renderTroopCost();
+}
+
+/** Обновляет units и slider по значению поля «%». */
+function syncTroopFromPct(which: 'inf' | 'can'): void {
+    const cfg = troopModalConfig;
+    if (!cfg) return;
+    const total = which === 'inf' ? cfg.totalInf : cfg.totalCan;
+    const free  = which === 'inf' ? cfg.maxInf   : cfg.maxCan;
+    const unitsEl  = which === 'inf' ? troopInfEl       : troopCanEl;
+    const pctEl    = which === 'inf' ? troopInfPctEl    : troopCanPctEl;
+    const sliderEl = which === 'inf' ? troopInfSliderEl : troopCanSliderEl;
+
+    const freePct = total > 0 ? free / total * 100 : 0;
+    let pct = parseFloat(pctEl.value) || 0;
+    if (pct < 0) pct = 0;
+    if (pct > freePct) pct = freePct;
+
+    const units = total > 0 ? Math.min(Math.floor(pct / 100 * total), free) : 0;
+    const actualPct = total > 0 ? units / total * 100 : 0;
+
+    unitsEl.value = String(units);
+    sliderEl.value = String(Math.min(actualPct, freePct));
+    renderTroopCost();
+}
+
+/** Обновляет units и % по значению слайдера. */
+function syncTroopFromSlider(which: 'inf' | 'can'): void {
+    const cfg = troopModalConfig;
+    if (!cfg) return;
+    const total = which === 'inf' ? cfg.totalInf : cfg.totalCan;
+    const free  = which === 'inf' ? cfg.maxInf   : cfg.maxCan;
+    const unitsEl  = which === 'inf' ? troopInfEl       : troopCanEl;
+    const pctEl    = which === 'inf' ? troopInfPctEl    : troopCanPctEl;
+    const sliderEl = which === 'inf' ? troopInfSliderEl : troopCanSliderEl;
+
+    const freePct = total > 0 ? free / total * 100 : 0;
+    let v = parseFloat(sliderEl.value) || 0;
+    if (v < 0) v = 0;
+    if (v > freePct) v = freePct;
+
+    const units = total > 0 ? Math.min(Math.floor(v / 100 * total), free) : 0;
+    const actualPct = total > 0 ? units / total * 100 : 0;
+
+    unitsEl.value = String(units);
+    pctEl.value = actualPct.toFixed(1);
+    sliderEl.value = String(Math.min(actualPct, freePct));
+    renderTroopCost();
+}
+
+/** OK дизейблится только если оба поля = 0. */
+function renderTroopCost(): void {
+    const inf = parseFloat(troopInfEl.value) || 0;
+    const can = parseFloat(troopCanEl.value) || 0;
+    troopOkEl.disabled = (inf === 0 && can === 0);
+}
+
+/** Клэмп поля «шт.» на blur / Enter. */
+function commitTroopUnits(which: 'inf' | 'can'): void {
+    const cfg = troopModalConfig;
+    if (!cfg) return;
+    const free = which === 'inf' ? cfg.maxInf : cfg.maxCan;
+    const unitsEl = which === 'inf' ? troopInfEl : troopCanEl;
+    let v = parseFloat(unitsEl.value) || 0;
+    if (v < 0) v = 0;
+    if (v > free) v = free;
+    v = Math.floor(v);
+    unitsEl.value = String(v);
+    syncTroopFromUnits(which);
+}
+
+/** Клэмп поля «%» на blur / Enter. */
+function commitTroopPct(which: 'inf' | 'can'): void {
+    const cfg = troopModalConfig;
+    if (!cfg) return;
+    const total = which === 'inf' ? cfg.totalInf : cfg.totalCan;
+    const free  = which === 'inf' ? cfg.maxInf   : cfg.maxCan;
+    const pctEl = which === 'inf' ? troopInfPctEl : troopCanPctEl;
+    const freePct = total > 0 ? free / total * 100 : 0;
+    let v = parseFloat(pctEl.value) || 0;
+    if (v < 0) v = 0;
+    if (v > freePct) v = freePct;
+    pctEl.value = v.toFixed(1);
+    syncTroopFromPct(which);
+}
+
+function submitTroop(): void {
     if (!troopModalConfig) { closeTroopModal(); applyModeHighlight(); return; }
-    const inf = Math.min(sanitizeNumericInput(troopInfEl), troopModalConfig.maxInf);
-    const can = Math.min(sanitizeNumericInput(troopCanEl), troopModalConfig.maxCan);
+    commitTroopUnits('inf');
+    commitTroopUnits('can');
+    const inf = Math.floor(parseFloat(troopInfEl.value) || 0);
+    const can = Math.floor(parseFloat(troopCanEl.value) || 0);
     if (inf === 0 && can === 0) { closeTroopModal(); applyModeHighlight(); return; }
     const cb = troopModalConfig.onSubmit;
     closeTroopModal();
     cb(inf, can);
-    // onSubmit выставил sel = [] и вызвал renderOrders;
-    // здесь — просто снять preview-подсветку.
     applyModeHighlight();
+}
+
+// --- Поле «шт.» пехоты ---
+troopInfEl.addEventListener('input', () => {
+    sanitizeNumericInput(troopInfEl);
+    syncTroopFromUnits('inf');
+});
+troopInfEl.addEventListener('blur', () => commitTroopUnits('inf'));
+troopInfEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); submitTroop(); }
 });
 
+// --- Поле «%» пехоты ---
+troopInfPctEl.addEventListener('input', () => {
+    sanitizeDecimalInput(troopInfPctEl);
+    syncTroopFromPct('inf');
+});
+troopInfPctEl.addEventListener('blur', () => commitTroopPct('inf'));
+troopInfPctEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); submitTroop(); }
+});
+
+// --- Слайдер пехоты ---
+troopInfSliderEl.addEventListener('input', () => syncTroopFromSlider('inf'));
+
+// --- Поле «шт.» пушек ---
+troopCanEl.addEventListener('input', () => {
+    sanitizeNumericInput(troopCanEl);
+    syncTroopFromUnits('can');
+});
+troopCanEl.addEventListener('blur', () => commitTroopUnits('can'));
+troopCanEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); submitTroop(); }
+});
+
+// --- Поле «%» пушек ---
+troopCanPctEl.addEventListener('input', () => {
+    sanitizeDecimalInput(troopCanPctEl);
+    syncTroopFromPct('can');
+});
+troopCanPctEl.addEventListener('blur', () => commitTroopPct('can'));
+troopCanPctEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); submitTroop(); }
+});
+
+// --- Слайдер пушек ---
+troopCanSliderEl.addEventListener('input', () => syncTroopFromSlider('can'));
+
+troopOkEl.addEventListener('click', submitTroop);
 troopCancelEl.addEventListener('click', () => { closeTroopModal(); applyModeHighlight(); });
 troopOverlayEl.addEventListener('click', () => { closeTroopModal(); applyModeHighlight(); });
 
@@ -1591,6 +1775,7 @@ function handleMoveClick(tileId: number): void {
 
     if (isNeighbour(fromId, tileId)) {
         const avail = availableInTile(fromId);
+        const fromTile = currentState.tiles[fromId]!;
         // Пока открыта модалка — [from] зелёным + [to] оранжевым.
         mapView.setHighlightLayers([
             { tiles: [fromId], color: HL_GREEN },
@@ -1601,6 +1786,8 @@ function handleMoveClick(tileId: number): void {
             subtitle: `Доступно: ${avail.inf} пех., ${avail.can} пуш.`,
             maxInf: avail.inf,
             maxCan: avail.can,
+            totalInf: fromTile.defenders.army.infantry,
+            totalCan: fromTile.defenders.army.cannons,
             onSubmit: (inf, can) => {
                 pendingOrders.push({
                     type: 6, owner: me,
@@ -1652,6 +1839,7 @@ function handleSupportDefenseClick(tileId: number): void {
     if (!isNeighbour(fromId, tileId)) return;
 
     const avail = availableInTile(fromId);
+    const fromTile = currentState.tiles[fromId]!;
     mapView.setHighlightLayers([
         { tiles: [fromId], color: HL_GREEN },
         { tiles: [tileId], color: HL_ORANGE },
@@ -1661,6 +1849,8 @@ function handleSupportDefenseClick(tileId: number): void {
         subtitle: `Доступно: ${avail.inf} пех., ${avail.can} пуш.`,
         maxInf: avail.inf,
         maxCan: avail.can,
+        totalInf: fromTile.defenders.army.infantry,
+        totalCan: fromTile.defenders.army.cannons,
         onSubmit: (inf, can) => {
             pendingOrders.push({
                 type: 8, owner: me,
@@ -1714,6 +1904,7 @@ function handleSupportAttackClick(tileId: number): void {
     if (!isNeighbour(fromId, tileId)) return;
 
     const avail = availableInTile(fromId);
+    const fromTile = currentState.tiles[fromId]!;
     // Preview-подсветка [from(green), target_from(orange), target_to(red)].
     // При from === target_from — тот же тайл: orange перекрывает green,
     // но red отдельный, поэтому визуально читается как «источник = цель атаки».
@@ -1729,6 +1920,8 @@ function handleSupportAttackClick(tileId: number): void {
         subtitle: `Доступно: ${avail.inf} пех., ${avail.can} пуш.`,
         maxInf: avail.inf,
         maxCan: avail.can,
+        totalInf: fromTile.defenders.army.infantry,
+        totalCan: fromTile.defenders.army.cannons,
         onSubmit: (inf, can) => {
             pendingOrders.push({
                 type: 7, owner: me,
