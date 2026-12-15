@@ -3,6 +3,7 @@
 /** @typedef {import('../shared/protocol').SseEvent} SseEvent */
 /** @typedef {import('../shared/protocol').OrdersRequest} OrdersRequest */
 
+import { randomBytes } from "crypto";
 import { file, write } from "bun";
 import { readFileSync, existsSync, writeFileSync } from "fs";
 import { dirname, join, resolve } from "path";
@@ -197,7 +198,33 @@ function looksLikeState(s) {
 const SESSION_COOKIE = "session";
 const SESSION_MAX_AGE = 365 * 24 * 60 * 60;
 
-const SESSION_SECRET = process.env.SESSION_SECRET || "change-me-please";
+const SESSION_SECRET_FILE = join(DATA_DIR, "session.secret");
+
+function loadOrCreateSessionSecret() {
+  // Явно заданный env по-прежнему имеет приоритет (удобно для CI/отладки)
+  if (process.env.SESSION_SECRET) {
+    return process.env.SESSION_SECRET;
+  }
+
+  // Файл уже есть — читаем
+  if (existsSync(SESSION_SECRET_FILE)) {
+    const secret = readFileSync(SESSION_SECRET_FILE, "utf8").trim();
+    if (secret.length >= 32) {
+      return secret;
+    }
+    // файл пустой/битый — перегенерируем (старые сессии инвалидируются)
+    console.warn(`SESSION_SECRET_FILE повреждён (длина ${secret.length}), генерирую новый`);
+  }
+
+  // Файла нет — генерируем и сохраняем
+  const secret = randomBytes(32).toString("hex"); // 64 hex-символа = 256 бит
+  writeFileSync(SESSION_SECRET_FILE, secret, { mode: 0o600 });
+  console.log(`Сгенерирован новый session.secret → ${SESSION_SECRET_FILE}`);
+  return secret;
+}
+
+const SESSION_SECRET = loadOrCreateSessionSecret();
+
 
 function b64encode(str) {
   const bytes = new TextEncoder().encode(str);
