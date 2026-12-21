@@ -362,6 +362,20 @@ async function handleRequest(req) {
 		headers: { "Cache-Control": "public, max-age=31536000, immutable" },
 	  });
 	}
+	if (pathname === "/1v1.spielmap") {
+      const f = file(join(DATA_DIR, "1v1.spielmap"));
+      if (!(await f.exists())) return new Response("Not Found", { status: 404 });
+      return new Response(f, {
+        headers: { "Content-Type": "application/octet-stream" },
+      });
+    }
+	if (pathname === "/tutorial.png" || pathname === "/tutorial2.png" || pathname === "/tutorial3.png") {
+      const dataFile = file(join(DATA_DIR, pathname.slice(1)));
+      if (await dataFile.exists()) {
+        return new Response(dataFile);
+      }
+    }
+
 
     const filePath = resolve(CLIENT_DIR, pathname === "/" ? "index.html" : "." + pathname);
 	if (!filePath.startsWith(CLIENT_DIR + "/") && filePath !== join(CLIENT_DIR, "index.html")) {

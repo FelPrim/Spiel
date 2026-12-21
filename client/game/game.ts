@@ -2,7 +2,10 @@
 import { MapView } from '../shared/mapview';
 import {
     applyTurn,
+    createInitialState,
     fromJSON,
+    INITIAL_ECONOMY,
+    INITIAL_TREASURY,
     orderToJSON,
     ordersFromJSON,
     ordersToJSON,
@@ -14,6 +17,7 @@ import {
     type SerializedOrder,
     type Tile,
 } from '../../shared/game';
+
 import type {
     SseEvent,
     WhoamiResponse,
@@ -27,10 +31,13 @@ import {
     drawSupportDefense,
 } from './arrow';
 
-const CODE = new URLSearchParams(location.search).get('code')
-    || sessionStorage.getItem('lobbyCode');
+const urlParams = new URLSearchParams(location.search);
+const IS_TUTORIAL = urlParams.get('tutorial') === '1';
+const CODE = IS_TUTORIAL
+    ? null
+    : (urlParams.get('code') || sessionStorage.getItem('lobbyCode'));
 
-if (!CODE) {
+if (!IS_TUTORIAL && !CODE) {
     location.href = '../index.html';
     throw new Error('no lobby code');
 }
@@ -52,7 +59,9 @@ const countEl         = requireEl<HTMLSpanElement>('participants-count');
 const listEl          = requireEl<HTMLUListElement>('participants-list');
 const afkBtn          = requireEl<HTMLButtonElement>('afk-toggle');
 const economyBtn      = requireEl<HTMLButtonElement>('economy-view-btn');
-
+const backToMainEl    = requireEl<HTMLAnchorElement>('back-to-main');
+const participantsPanel = requireEl<HTMLDivElement>('participants-panel');
+const afkPanel          = requireEl<HTMLDivElement>('afk-panel');
 
 const ordersPanel     = requireEl<HTMLDivElement>('orders-panel');
 const ordersListEl    = requireEl<HTMLUListElement>('orders-list');
@@ -152,6 +161,25 @@ type OrderMode =
     | 'none';
 
 let activeMode: OrderMode = 'move';
+let botAttackMode = false;
+
+
+let tutorialBgImg: HTMLImageElement | null = null;
+
+function updateTutorialBackground(turn: number): void {
+    if (!IS_TUTORIAL || !tutorialBgImg) return;
+    const src =
+        turn <= 0 ? '/tutorial.png'
+        : turn === 1 ? '/tutorial2.png'
+        : '/tutorial3.png';
+    if (tutorialBgImg.dataset.bgSrc !== src) {
+        tutorialBgImg.dataset.bgSrc = src;
+        tutorialBgImg.src = src;
+    }
+}
+
+
+
 
 interface ModeSelection { tiles: number[]; }
 let modeSelection: ModeSelection = { tiles: [] };
@@ -531,6 +559,7 @@ function renderTurnInfo(): void {
     if (displayPhaseFor(viewingIndex) === 'movement') text += ' (движение)';
     if (isViewingHistory()) text += ' · история';
     turnNumberEl.textContent = text;
+    updateTutorialBackground(e.turn);
 }
 
 function renderCountryInfo(): void {
@@ -1722,10 +1751,19 @@ function closeRenameModal(): void {
 }
 
 renameOkEl.addEventListener('click', async () => {
-    if (renameTileId == null) { closeRenameModal(); return; }
+    if (renameTileId == null) { 
+		closeRenameModal();
+		return; 
+	}
     const tileId = renameTileId;
     const name = renameInputEl.value.trim();
     closeRenameModal();
+	if (IS_TUTORIAL) {
+		if (name === '') tileNames.delete(tileId);
+		else tileNames.set(tileId, name);
+		renderLabels();
+		return;
+	}
     try {
         const r = await fetch(`/lobby/${encodeURIComponent(CODE!)}/rename`, {
             method: 'POST',
@@ -2082,7 +2120,10 @@ mapView.onTileClick((tileId) => {
 
 readyBtn.addEventListener('click', async () => {
     if (myReady) return;
-
+	if (IS_TUTORIAL) {
+        runTutorialTurn();
+        return;
+    }
     readyBtn.disabled = true;
     readyBtn.textContent = 'Отправка...';
 
@@ -2116,6 +2157,404 @@ readyBtn.addEventListener('click', async () => {
         readyBtn.textContent = 'Готов';
     }
 });
+
+
+
+const TUTORIAL_PLAYER_CAP = 0;
+const TUTORIAL_PLAYER_IDX = 0;
+const TUTORIAL_BOT_IDX = 1;
+const MIDDLE_TILE_ID = 3;
+const MIDDLE_ECO_TRIGGER = 100;
+const ATTACK_ECO_ON_RATIO = 1.5;
+const ATTACK_ECO_OFF_RATIO = 1.25;
+
+function round3Down(x: number): number {
+    return Math.floor(Math.max(0, x) * 1000) / 1000;
+}
+
+function holdsBattle(D2: number, D1: number, enemyInfEff: number, enemyCan: number): boolean {
+    const d2Rem = Math.max(0, D2 - enemyCan);
+    const overflow = Math.max(0, enemyCan - D2);
+    const d1Rem = Math.max(0, D1 - overflow);
+    return 2 * d2Rem + d1Rem > enemyInfEff;
+}
+
+function minExtraInfantryForBattle(
+    D2: number,
+    D1: number,
+    enemyInfEff: number,
+    enemyCan: number,
+    addsTo: '1x' | '2x',
+): number {
+    if (holdsBattle(D2, D1, enemyInfEff, enemyCan)) return 0;
+
+    if (addsTo === '1x') {
+        const d2Rem = Math.max(0, D2 - enemyCan);
+        const overflow = Math.max(0, enemyCan - D2);
+        let b = Math.max(0, Math.ceil(enemyInfEff + 1 - 2 * d2Rem + overflow - D1));
+        while (!holdsBattle(D2, D1 + b, enemyInfEff, enemyCan)) b += 1;
+        return b;
+    }
+
+    let b: number;
+    if (D1 > enemyInfEff) {
+        b = Math.max(0, Math.ceil(enemyInfEff + 1 - D1 + enemyCan - D2));
+    } else {
+        b = Math.max(0, Math.ceil((enemyInfEff + 1 - D1) / 2) + enemyCan - D2);
+    }
+    while (!holdsBattle(D2 + b, D1, enemyInfEff, enemyCan)) b += 1;
+    return b;
+}
+
+/**
+ * Считает, сколько пехоты нужно докупить боту на этом ходу, чтобы
+ * удержать тайл `defenseId` в пределах горизонта `horizon` ходов.
+ */
+function calcDefenseBuyNeed(
+    state: GameState,
+    bot: GameState['countries'][number],
+    player: GameState['countries'][number],
+    defenseId: number,
+    horizon: number,
+    includeWorstFutureBuys: boolean,
+    extraEnemyCan = 0,
+): number {
+    const capId = state.tilescount - 1; // 6 на 1v1.spielmap
+    const buyArrivalT = Math.max(0, capId - defenseId);
+
+    const botInfAt = (id: number): number => {
+        const t = state.tiles[id];
+        return t && t.owner === bot ? t.defenders.army.infantry : 0;
+    };
+    const botCanAt = (id: number): number => {
+        const t = state.tiles[id];
+        return t && t.owner === bot ? t.defenders.army.cannons : 0;
+    };
+
+    const playerEco = player.tiles.reduce((s, t) => s + t.economy, 0);
+    const maxT = includeWorstFutureBuys ? Math.max(horizon, buyArrivalT + 1) : horizon - 1;
+
+    let neededBuy = 0;
+
+    for (let t = buyArrivalT; t <= maxT; t++) {
+        // Все войска противника, которые могут дойти до defenseId за t ходов (dist <= t + 1)
+        let enemyInf = 0;
+        let enemyCan = extraEnemyCan;
+        for (let j = 0; j < defenseId; j++) {
+            const tile = state.tiles[j];
+            if (!tile || tile.owner !== player) continue;
+            const dist = defenseId - j;
+            if (dist <= t + 1) {
+                enemyInf += tile.defenders.army.infantry;
+                enemyCan += tile.defenders.army.cannons;
+            }
+        }
+
+        // Худший случай дозакупки игрока в столице (актуально для горизонта 4 хода на тайле 3)
+        if (includeWorstFutureBuys) {
+            const playerCapDist = defenseId - TUTORIAL_PLAYER_CAP;
+            if (t >= playerCapDist) {
+                enemyInf += Math.floor(player.treasury);
+            }
+            if (t >= playerCapDist + 1) {
+                enemyInf += Math.floor(playerEco);
+            }
+        }
+
+        // Существующие силы бота, успевающие к моменту t
+        let existing2x = 0;
+        for (let k = defenseId; k <= Math.min(capId, defenseId + t); k++) {
+            existing2x += botInfAt(k);
+        }
+        const existing1x = defenseId + t + 1 <= capId ? botInfAt(defenseId + t + 1) : 0;
+
+        let botCan = 0;
+        for (let k = defenseId; k <= Math.min(capId, defenseId + t + 1); k++) {
+            botCan += botCanAt(k);
+        }
+
+        const enemyInfEff = Math.max(0, enemyInf - botCan);
+        const addsTo: '1x' | '2x' = (defenseId === capId || t > buyArrivalT) ? '2x' : '1x';
+        const need = minExtraInfantryForBattle(existing2x, existing1x, enemyInfEff, enemyCan, addsTo);
+        if (need > neededBuy) neededBuy = need;
+    }
+
+    return neededBuy;
+}
+
+function buildBotOrders(
+    state: GameState,
+    botIdx: number,
+    targetTileId: number,
+): Order[] {
+    const bot = state.countries[botIdx];
+    const player = state.countries[TUTORIAL_PLAYER_IDX];
+    if (!bot || !player) return [];
+
+    const orders: Order[] = [];
+    const capId = state.tilescount - 1; // 6
+
+    // 0) Первый ход: задаём отступления "назад" (от столицы игрока) и стартовый план
+    if (state.turn === 0) {
+        for (const tile of state.tiles) {
+            const retreatId = tile.id < targetTileId ? tile.id - 1 : tile.id + 1;
+            const retreatTile = state.tiles[retreatId];
+            if (!retreatTile || !tile.neighbours.includes(retreatTile)) continue;
+            orders.push({
+                type: 5,
+                owner: bot,
+                tile,
+                retreat_province: retreatTile,
+            });
+        }
+
+        const buyInf = bot.treasury >= 1 ? 1 : 0;
+        if (buyInf > 0) {
+            orders.push({ type: 4, owner: bot, infantry: buyInf, cannons: 0 });
+        }
+
+        const investAmount = round3Down(bot.treasury - buyInf);
+        const initTiles = [4, 5, 6]
+            .map(id => state.tiles[id])
+            .filter((t): t is Tile => Boolean(t));
+        if (investAmount > 0 && initTiles.length > 0) {
+            orders.push({ type: 1, owner: bot, investments: investAmount, tiles: initTiles });
+        }
+        return orders;
+    }
+
+    const botEco = bot.tiles.reduce((s, t) => s + t.economy, 0);
+    const playerEco = player.tiles.reduce((s, t) => s + t.economy, 0);
+
+    // 1) Переключение долгосрочного / краткосрочного режима по экономике
+    if (!botAttackMode) {
+        const coreSafe = state.tiles[4]?.owner === bot || botEco >= 2 * Math.max(playerEco, 1);
+        if (state.turn >= 2 && coreSafe && botEco >= ATTACK_ECO_ON_RATIO * Math.max(playerEco, 1)) {
+            botAttackMode = true;
+        }
+    } else if (botEco < ATTACK_ECO_OFF_RATIO * Math.max(playerEco, 1)) {
+        botAttackMode = false;
+    }
+
+    // 2) Краткосрочный режим: экономика заметно сильнее — давим пехотой до победы
+    if (botAttackMode) {
+        const buyInf = Math.floor(bot.treasury);
+        if (buyInf > 0) {
+            orders.push({ type: 4, owner: bot, infantry: buyInf, cannons: 0 });
+        }
+
+        const ownedIds = bot.tiles.map(t => t.id);
+        const frontId = ownedIds.length > 0 ? Math.min(...ownedIds) : capId;
+
+        let rearInf = 0;
+        for (const t of bot.tiles) {
+            if (t.id > frontId) rearInf += t.defenders.army.infantry;
+        }
+
+        for (const tile of state.tiles) {
+            if (tile.owner !== bot) continue;
+            const inf = tile.defenders.army.infantry;
+            const can = tile.defenders.army.cannons;
+            if (inf <= 0 && can <= 0) continue;
+            if (tile.id <= targetTileId) continue;
+
+            const nextTile = state.tiles[tile.id - 1];
+            if (!nextTile || !tile.neighbours.includes(nextTile)) continue;
+
+            if (tile.id > frontId) {
+                orders.push({ type: 6, owner: bot, from: tile, to: nextTile, infantry: inf, cannons: can });
+                continue;
+            }
+
+            // Авангард: идём вперёд, если пробиваем следующий тайл (и не лезем малым отрядом в крупный стек)
+            const nInf = nextTile.owner === player ? nextTile.defenders.army.infantry : 0;
+            const nCan = nextTile.owner === player ? nextTile.defenders.army.cannons : 0;
+            const next2 = nextTile.id - 1 >= 0 ? state.tiles[nextTile.id - 1] : undefined;
+            const n2Threat = next2 && next2.owner === player
+                ? next2.defenders.army.infantry + next2.defenders.army.cannons
+                : 0;
+
+            const canBreakNext = inf > 2 * nInf + nCan;
+            const safeFromEmptyWalkIn = nInf > 0 || nCan > 0 || inf > n2Threat || (rearInf + buyInf === 0);
+
+            if (canBreakNext && safeFromEmptyWalkIn) {
+                orders.push({ type: 6, owner: bot, from: tile, to: nextTile, infantry: inf, cannons: can });
+            }
+        }
+
+        return orders;
+    }
+
+    // 3) Долгосрочный режим: защита ключевых тайлов + инвестиции
+    const middleTile = state.tiles[MIDDLE_TILE_ID];
+    const contestMiddle = Boolean(middleTile && middleTile.economy >= MIDDLE_ECO_TRIGGER);
+    const desiredFrontId = contestMiddle ? MIDDLE_TILE_ID : 4;
+    const desiredFrontTile = state.tiles[desiredFrontId];
+
+    // Актуальный передний тайл, который бот сейчас физически контролирует (>= desiredFrontId)
+    let ownedFrontId = capId;
+    for (let id = desiredFrontId; id <= capId; id++) {
+        if (state.tiles[id]?.owner === bot) {
+            ownedFrontId = id;
+            break;
+        }
+    }
+
+    let totalBotInfRear = 0;
+    for (let id = desiredFrontId; id <= capId; id++) {
+        const t = state.tiles[id];
+        if (t && t.owner === bot) totalBotInfRear += t.defenders.army.infantry;
+    }
+
+    let neededInf = 0;
+
+    if (desiredFrontTile && desiredFrontTile.owner === player) {
+        // Цель (тайл 3 с высокой экономикой или отнятый тайл 4) сейчас у игрока:
+        // считаем, сколько нужно на прорыв + удержание на 3/4 хода + защиту своего тыла.
+        const targetInf = desiredFrontTile.defenders.army.infantry;
+        const targetCan = desiredFrontTile.defenders.army.cannons;
+        const breakNeed = 2 * targetInf + targetCan + 1;
+
+        const holdHorizon = desiredFrontId <= MIDDLE_TILE_ID ? 4 : 3;
+        const holdNeed = calcDefenseBuyNeed(
+            state,
+            bot,
+            player,
+            desiredFrontId,
+            holdHorizon,
+            desiredFrontId <= MIDDLE_TILE_ID,
+            targetCan,
+        );
+        const rearDefNeed = calcDefenseBuyNeed(state, bot, player, ownedFrontId, 3, false);
+
+        const breakMissing = Math.max(0, breakNeed - totalBotInfRear);
+        neededInf = Math.max(holdNeed, breakMissing, rearDefNeed);
+    } else {
+        // Обычная защита desiredFrontId (или завершение его захвата, если он нейтральный)
+        const horizon = desiredFrontId <= MIDDLE_TILE_ID ? 4 : 3;
+        neededInf = calcDefenseBuyNeed(
+            state,
+            bot,
+            player,
+            desiredFrontId,
+            horizon,
+            desiredFrontId <= MIDDLE_TILE_ID,
+        );
+        if (desiredFrontTile && desiredFrontTile.owner !== bot && totalBotInfRear === 0) {
+            neededInf = Math.max(neededInf, 1);
+        }
+    }
+
+    const buyInf = Math.min(Math.floor(bot.treasury), Math.max(0, neededInf));
+    if (buyInf > 0) {
+        orders.push({ type: 4, owner: bot, infantry: buyInf, cannons: 0 });
+    }
+
+    // Всё, что не потрачено на защиту, инвестируем в контролируемые целевые тайлы
+    const investAmount = round3Down(bot.treasury - buyInf);
+    const investTiles: Tile[] = [];
+    for (let id = 4; id <= capId; id++) {
+        const t = state.tiles[id];
+        if (!t) continue;
+        if (t.owner === bot || (state.turn <= 2 && t.owner !== player)) {
+            investTiles.push(t);
+        }
+    }
+    if (contestMiddle && middleTile && middleTile.owner === bot) {
+        investTiles.push(middleTile);
+    }
+    if (investTiles.length === 0) {
+        for (const t of bot.tiles) investTiles.push(t);
+    }
+
+    if (investAmount > 0 && investTiles.length > 0) {
+        orders.push({ type: 1, owner: bot, investments: investAmount, tiles: investTiles });
+    }
+
+    // Передвижение войск к desiredFrontId:
+    // тылы всегда подтягиваются вперёд, а шаг в занятый врагом desiredFrontId делается только при гарантированном прорыве
+    for (const tile of state.tiles) {
+        if (tile.owner !== bot) continue;
+        if (tile.id <= desiredFrontId) continue;
+
+        const inf = tile.defenders.army.infantry;
+        const can = tile.defenders.army.cannons;
+        if (inf <= 0 && can <= 0) continue;
+
+        const nextTile = state.tiles[tile.id - 1];
+        if (!nextTile || !tile.neighbours.includes(nextTile)) continue;
+
+        if (nextTile.id === desiredFrontId && nextTile.owner === player) {
+            const eInf = nextTile.defenders.army.infantry;
+            const eCan = nextTile.defenders.army.cannons;
+            if (inf <= 2 * eInf + eCan) continue;
+        }
+
+        orders.push({
+            type: 6,
+            owner: bot,
+            from: tile,
+            to: nextTile,
+            infantry: inf,
+            cannons: can,
+        });
+    }
+
+    return orders;
+}
+
+
+function runTutorialTurn(): void {
+    if (!currentState) return;
+
+    const playerOrders = ordersForSend();
+    const botOrders = buildBotOrders(currentState, TUTORIAL_BOT_IDX, TUTORIAL_PLAYER_CAP);
+    const allOrders = [...playerOrders, ...botOrders];
+
+    const validOrders = validateOrders(currentState, allOrders);
+    const appliedSerialized = ordersToJSON(validOrders);
+
+    let movementSnapshot: SerializedGameState | null = null;
+    const next = applyTurn(currentState, allOrders, {
+        onMovementPhase: (s) => {
+            movementSnapshot = toJSON(structuredClone(s));
+        },
+    });
+    const finalState = toJSON(next);
+
+    const wasAtEnd = viewingIndex === turns.length - 1;
+    turns.push({
+        turn: next.turn,
+        movement: movementSnapshot,
+        final: finalState,
+        orders: appliedSerialized,
+    });
+
+    currentState = fromJSON(finalState);
+    parsedCache.clear();
+    if (wasAtEnd) viewingIndex = turns.length - 1;
+
+    accumulatedOrders = [];
+    keepAmount = 0;
+    keepAmountEl.value = '0';
+    pendingOrders = pendingOrders.filter(o => o.type === 1);
+    syncInvestOrder();
+    myReady = false;
+    modeSelection.tiles = [];
+    closeAllOrderModals();
+    mapView.clearSelection();
+    mapView.clearHighlight();
+
+    renderAll();
+}
+
+
+
+
+
+
+
+
 
 // ==================== Хост: разрешение хода ====================
 
@@ -2178,6 +2617,16 @@ async function resolveTurn(): Promise<void> {
 
 afkBtn.addEventListener('click', async () => {
     const next = !isAfk;
+	if (IS_TUTORIAL) {
+        isAfk = next;
+        if (myUsername) {
+            if (next) lastAfk.add(myUsername);
+            else lastAfk.delete(myUsername);
+        }
+        renderAfk();
+        renderParticipants();
+        return;
+    }
     try {
         const r = await fetch(`/lobby/${encodeURIComponent(CODE!)}/afk`, {
             method: 'POST',
@@ -2253,11 +2702,125 @@ async function fetchMap(version: number): Promise<void> {
     }
 }
 
+
+
+
+
+
+
+async function bootstrapTutorial(): Promise<void> {
+	participantsPanel.hidden = true;
+    participantsPanel.style.display = 'none';
+	afkPanel.hidden = true;
+    afkPanel.style.display = 'none';
+	botAttackMode = false;
+	
+	
+	const bgEl = document.getElementById('bg');
+    if (bgEl instanceof HTMLVideoElement) {
+        bgEl.pause();
+        bgEl.removeAttribute('src');
+        bgEl.load();
+		const img = document.createElement('img');
+        img.id = 'bg';
+        img.style.filter = 'none';
+        img.style.opacity = '1';
+        bgEl.replaceWith(img);
+        bgEl.replaceWith(img);
+        tutorialBgImg = img;
+    } else if (bgEl instanceof HTMLImageElement) {
+        tutorialBgImg = bgEl;
+    }
+    updateTutorialBackground(0);
+	
+	
+    backToMainEl.textContent = 'Выйти';
+
+    myUsername = (await fetchMe()) ?? 'Игрок';
+    youAreHost = true;
+    yourCountryIdx = 0;
+    lastParticipants = [myUsername, 'Бот'];
+    lastHost = myUsername;
+    lastAfk = new Set();
+    isAfk = false;
+
+    try {
+        const r = await fetch('/1v1.spielmap');
+        if (!r.ok) {
+            mapStatus.textContent = `Не удалось скачать карту: ${r.status}`;
+            return;
+        }
+        const blob = await r.blob();
+        await mapView.loadFromBlob(blob);
+    } catch (err) {
+        mapStatus.textContent = 'Ошибка скачивания карты: ' + (err instanceof Error ? err.message : String(err));
+        return;
+    }
+
+    const info = mapView.loadedMapData?.info;
+    if (!info) {
+        mapStatus.textContent = 'Не удалось прочитать данные карты';
+        return;
+    }
+
+    const tilecount = info.tilecount as number;
+    const neighbours = info.neighbours as number[][];
+    const economies = info.economies as number[] | undefined;
+    const botCap = tilecount - 1; // 6 на 1v1.spielmap
+
+    const infoRecord = info as unknown as Record<string, unknown>;
+    const startingTreasury =
+        typeof infoRecord.startingTreasury === 'number' && Number.isFinite(infoRecord.startingTreasury)
+            ? infoRecord.startingTreasury
+            : typeof infoRecord.treasury === 'number' && Number.isFinite(infoRecord.treasury)
+                ? infoRecord.treasury
+                : Array.isArray(economies) && typeof economies[TUTORIAL_PLAYER_CAP] === 'number'
+                    ? economies[TUTORIAL_PLAYER_CAP]
+                    : INITIAL_TREASURY;
+
+    currentState = createInitialState({
+        tilecount,
+        neighbours,
+        capitals: [TUTORIAL_PLAYER_CAP, botCap],
+        startingEconomy: INITIAL_ECONOMY,
+        startingTreasury,
+        tileEconomies: economies,
+    });
+
+    const initialSerialized = toJSON(currentState);
+    turns = [{
+        turn: initialSerialized.turn,
+        movement: null,
+        final: initialSerialized,
+        orders: [],
+    }];
+    viewingIndex = 0;
+
+    syncInvestOrder();
+    renderAll();
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
 // ==================== SSE ====================
 
 let eventSource: EventSource | null = null;
 
 async function bootstrap(): Promise<void> {
+	if (IS_TUTORIAL) {
+		await bootstrapTutorial();
+		return;
+	}
     myUsername = await fetchMe();
     if (!myUsername) { location.href = '../index.html'; return; }
 
@@ -2423,5 +2986,9 @@ async function bootstrap(): Promise<void> {
         if (eventSource) eventSource.close();
     });
 }
+
+
+
+
 
 void bootstrap();

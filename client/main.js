@@ -134,3 +134,12 @@ joinLobbyBtn.addEventListener('click', async () => {
         lobbyStatus.textContent = err.message;
     }
 });
+
+// ================== Обучение (против бота) ==================
+const startTutorialBtn = document.getElementById('start-tutorial');
+
+if (startTutorialBtn) {
+    startTutorialBtn.addEventListener('click', () => {
+        window.location.href = 'game/game.html?tutorial=1';
+    });
+}

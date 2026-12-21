@@ -148,3 +148,4 @@ vite.config.ts.timestamp-*
 server/server
 *.bundle.js
 *.bundle.js.map
+data/*

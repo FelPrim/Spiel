@@ -547,10 +547,10 @@ export function applyTurn(
   }
 
   // 5. Economy formula.
-  const halfTiles = state.tilescount / 2;
+  //const halfTiles = state.tilescount / 2; 
   for (const tile of state.tiles) {
     if (Math.abs(tile.economy) < EPS) continue;
-    const denom = halfTiles * tile.economy;
+    const denom = 2 * state.tilescount * tile.economy;
     tile.economy = tile.economy * (2 - 1 / (1 + tile.investments / denom));
     tile.economy = round3(tile.economy);
   }
