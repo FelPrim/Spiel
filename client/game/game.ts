@@ -33,9 +33,15 @@ import {
 
 const urlParams = new URLSearchParams(location.search);
 const IS_TUTORIAL = urlParams.get('tutorial') === '1';
+
 const CODE = IS_TUTORIAL
     ? null
     : (urlParams.get('code') || sessionStorage.getItem('lobbyCode'));
+
+type BotDifficulty = 'easy' | 'hard';
+const BOT_DIFFICULTY: BotDifficulty =
+    urlParams.get('difficulty') === 'hard' ? 'hard' : 'easy';
+
 
 if (!IS_TUTORIAL && !CODE) {
     location.href = '../index.html';
@@ -58,7 +64,6 @@ const countryTilesEl  = requireEl<HTMLDivElement>('country-tiles');
 const countEl         = requireEl<HTMLSpanElement>('participants-count');
 const listEl          = requireEl<HTMLUListElement>('participants-list');
 const afkBtn          = requireEl<HTMLButtonElement>('afk-toggle');
-const economyBtn      = requireEl<HTMLButtonElement>('economy-view-btn');
 const backToMainEl    = requireEl<HTMLAnchorElement>('back-to-main');
 const participantsPanel = requireEl<HTMLDivElement>('participants-panel');
 const afkPanel          = requireEl<HTMLDivElement>('afk-panel');
@@ -145,7 +150,7 @@ let lastMapVersion = -1;
 let isAfk = false;
 let lastAfk: Set<string> = new Set();
 
-let economyViewEnabled = false;
+let paintedEconomyView = false;
 
 let pendingOrders: Order[] = [];
 let myReady = false;
@@ -249,22 +254,23 @@ function getDisplayState(): GameState | null {
 // ==================== Рендер ====================
 
 function renderOwners(state: GameState | null): void {
-    if (!state) return;
-    if (economyViewEnabled) {
-        renderEconomyColors(state);
-        return;
-    }
-    const info = mapView.loadedMapData?.info;
-    if (!info) return;;
-    const list: Array<{ tileId: number; color?: number }> = [];
-    for (const c of state.countries) {
-        if (c.capital == null) continue;
-        const capitalColor = info.colors[c.capital.id];
-        for (const t of c.tiles) {
-            list.push({ tileId: t.id, color: capitalColor });
-        }
-    }
-    mapView.setCountries(list);
+	if (!state) return;
+		paintedEconomyView = isEconomyViewActive();
+	if (paintedEconomyView) {
+		renderEconomyColors(state);
+		return;
+	}
+	const info = mapView.loadedMapData?.info;
+	if (!info) return;
+	const list: Array<{ tileId: number; color?: number }> = [];
+	for (const c of state.countries) {
+		if (c.capital == null) continue;
+		const capitalColor = info.colors[c.capital.id];
+		for (const t of c.tiles) {
+			list.push({ tileId: t.id, color: capitalColor });
+		}
+	}
+	mapView.setCountries(list);
 }
 
 interface ArmyBadge {
@@ -275,7 +281,7 @@ interface ArmyBadge {
 
 function renderArmies(state: GameState | null): void {
     if (!state) return;
-    if (economyViewEnabled) {
+    if (isEconomyViewActive()) {
         renderEconomyNumbers(state);
         return;
     }
@@ -428,13 +434,33 @@ function renderEconomyColors(state: GameState): void {
     mapView.setCountries(list);
 }
 
-/** Числа экономик над тайлами (вместо бейджей армий). */
+/**
+ * Превью прироста экономики ровно по шагу 5 applyTurn (shared/game.ts):
+ * eco' = round3(eco * (2 - 1/(1 + I/(2*N*eco)))). Тайлы с eco≈0 сервер
+ * пропускает. Учитываем только свой черновик: чужие инвестиции до
+ * разрешения хода неизвестны. Order 1 кладёт полную сумму I в КАЖДЫЙ тайл.
+ */
+function previewEconomyDelta(economy: number, investments: number, tilescount: number): number {
+	if (Math.abs(economy) < 1e-9 || investments <= 0) return 0;
+	const denom = 2 * tilescount * economy;
+	const next = Math.round(economy * (2 - 1 / (1 + investments / denom)) * 1000) / 1000;
+	return Math.max(0, next - economy);
+}
+
+/** Числа экономик над тайлами + «+Δ» на инвестированных тайлах (вместо бейджей армий). */
 function renderEconomyNumbers(state: GameState): void {
-    const byTileId = new Map<number, { value: number }>();
-    for (const t of state.tiles) {
-        byTileId.set(t.id, { value: Math.round(t.economy) });
-    }
-    mapView.setEconomies(byTileId);
+	const byTileId = new Map<number, { value: number; delta?: number }>();
+	const amount = investedAmount();
+	const withDelta = !isViewingHistory() && amount > 0 && investmentTiles.size > 0;
+	for (const t of state.tiles) {
+		const entry: { value: number; delta?: number } = { value: Math.round(t.economy) };
+		if (withDelta && investmentTiles.has(t.id)) {
+			const delta = previewEconomyDelta(t.economy, amount, state.tilescount);
+			if (delta > 0) entry.delta = delta;
+		}
+		byTileId.set(t.id, entry);
+	}
+	mapView.setEconomies(byTileId);
 }
 
 function renderArrows(): void {
@@ -488,37 +514,40 @@ function renderArrows(): void {
     // отступления своей страны из currentState, затем накладываем
     // черновики — они перекрывают сохранённое значение по тайлу-источнику.
     if (!isViewingHistory()) {
-        const retreatByTile = new Map<number, SerializedOrder>();
-        const state = getDisplayState();
-        if (state && yourCountryIdx != null) {
-            for (const t of state.tiles) {
-                const rp = t.retreat_province[yourCountryIdx];
-                if (rp) {
-                    retreatByTile.set(t.id, {
-                        type: 5,
-                        owner: yourCountryIdx,
-                        tile: t.id,
-                        retreat_province: rp.id,
-                    });
-                }
-            }
-        }
-
-        const nonRetreatPending: SerializedOrder[] = [];
-        for (const o of pendingOrders) {
-            const so = orderToJSON(o);
-            if (so.type === 5 && so.tile != null) {
-                retreatByTile.set(so.tile, so);
-            } else {
-                nonRetreatPending.push(so);
-            }
-        }
-
-        for (const so of retreatByTile.values()) drawOne(so);
-        for (const so of nonRetreatPending) drawOne(so);
-        return;
-    }
-
+		// Стрелки отступления видны только в режиме «Отступление» на живом
+		// ходу. Order 5 персистентен: сохранённые точки из currentState +
+		// черновики поверх (черновик перекрывает сохранённое по тайлу).
+		const showRetreat = activeMode === 'retreat' && !isOrderingBlocked();
+		const retreatByTile = new Map<number, SerializedOrder>();
+		if (showRetreat) {
+			const state = getDisplayState();
+			if (state && yourCountryIdx != null) {
+				for (const t of state.tiles) {
+					const rp = t.retreat_province[yourCountryIdx];
+					if (rp) {
+						retreatByTile.set(t.id, {
+							type: 5,
+							owner: yourCountryIdx,
+							tile: t.id,
+							retreat_province: rp.id,
+						});
+					}
+				}
+			}
+		}
+		const nonRetreatPending: SerializedOrder[] = [];
+		for (const o of pendingOrders) {
+			const so = orderToJSON(o);
+			if (so.type === 5 && so.tile != null) {
+				if (showRetreat) retreatByTile.set(so.tile, so);
+			} else {
+				nonRetreatPending.push(so);
+			}
+		}
+		for (const so of retreatByTile.values()) drawOne(so);
+		for (const so of nonRetreatPending) drawOne(so);
+		return;
+	}
     // История: стрелки применённых приказов в фазе движения.
     if (displayPhaseFor(viewingIndex) !== 'movement') return;
 
@@ -616,6 +645,10 @@ function renderAfk(): void {
 function isOrderingBlocked(): boolean {
     return myReady || turns.length === 0 || isViewingHistory();
 }
+/** Экономический вид активен тогда и только тогда, когда игрок в режиме «Инвестиции» на живом ходу. */
+function isEconomyViewActive(): boolean {
+	return activeMode === 'invest' && !isOrderingBlocked();
+}
 
 function updateViewButtons(): void {
     const hasTurns = turns.length > 0;
@@ -699,20 +732,19 @@ function renderOrders(): void {
 
     ordersPanel.classList.toggle('locked', blocked);
 
-    if (isViewingHistory()) {
-        ordersHintEl.textContent =
-            'Просмотр истории ходов — приказы недоступны. Нажимайте «Вперёд ▶», чтобы вернуться к текущему ходу.';
-    } else if (myReady) {
-        ordersHintEl.textContent = 'Ожидание других игроков…';
-    } else {
-        ordersHintEl.textContent = hintForMode(activeMode, modeSelection.tiles);
-    }
+    renderHint();
 
     ordersResetBtn.disabled = blocked;
 
     renderCountryInfo();
 
     renderInvestStatus();
+	// Вход/выход из режима «Инвестиции» (а также «Готов») переключает
+	// раскраску карты: экономики ↔ цвета владельцев. renderOwners сам
+	// обновляет paintedEconomyView; renderArmies ниже переключит числа/бейджи.
+	if (isEconomyViewActive() !== paintedEconomyView) {
+		renderOwners(getDisplayState());
+	}
     applyModeHighlight();
     renderArrows();
     renderArmies(getDisplayState());
@@ -732,8 +764,8 @@ function hintForMode(mode: OrderMode, sel: number[]): string {
         case 'supportDefense':
             if (sel.length === 0) return 'Поддержка обороны · шаг 1/2 — выберите свой тайл-источник.';
             return 'Поддержка обороны · шаг 2/2 — выберите соседний защищаемый тайл.';
-        case 'invest':
-            return 'Инвестиции: кликайте тайлы (в том числе чужие), задайте сумму в поле сверху. Приказ уйдёт при нажатии «Готов».';
+		case 'invest':
+			return 'Инвестиции: кликайте тайлы (в том числе чужие). Сумма — остаток казны после покупок, подарков и «Оставить в казне». Приказ уйдёт при нажатии «Готов».';
         case 'gift':
             return 'Кликните столицу другой страны — откроется ввод суммы.';
         case 'retreat':
@@ -744,6 +776,29 @@ function hintForMode(mode: OrderMode, sel: number[]): string {
         case 'none':
             return 'Режим без взаимодействия — карта только панорамируется.';
     }
+}
+
+/**
+ * Единственный рендер #orders-hint. Вызывается из applyModeHighlight
+ * (то есть при ЛЮБОМ изменении выделения: выбор тайла, отмена шага,
+ * Esc, закрытие модалки) и из renderOrders — текст всегда соответствует
+ * текущему шагу режима.
+ */
+function renderHint(): void {
+	if (isViewingHistory()) {
+		ordersHintEl.textContent =
+		'Просмотр истории ходов — приказы недоступны. Нажимайте «Вперёд ▶», чтобы вернуться к текущему ходу.';
+		return;
+	}
+	if (myReady) {
+		ordersHintEl.textContent = 'Ожидание других игроков…';
+		return;
+	}
+	if (turns.length === 0) {
+		ordersHintEl.textContent = 'Ожидание начала игры…';
+		return;
+	}
+	ordersHintEl.textContent = hintForMode(activeMode, modeSelection.tiles);
 }
 
 function renderModeBar(): void {
@@ -1020,11 +1075,12 @@ function exitMode(): void {
 function applyModeHighlight(): void {
     const layers: Array<{ tiles: number[]; color: string }> = [];
 
-    // Инвестиционные тайлы — persistent, показываем их всегда, когда
-    // мы не в заблокированном состоянии (история/ready).
-    if (!isOrderingBlocked() && investmentTiles.size > 0) {
-        layers.push({ tiles: [...investmentTiles], color: HL_INVEST });
-    }
+	// Инвестиционные тайлы подсвечиваются ТОЛЬКО в режиме «Инвестиции»
+	// (белым поверх экономической раскраски) и только на живом ходу.
+	// Сам persistent-выбор сохраняется при выходе из режима.
+	if (!isOrderingBlocked() && activeMode === 'invest' && investmentTiles.size > 0) {
+		layers.push({ tiles: [...investmentTiles], color: HL_INVEST });
+	}
 
     // Подсветка шага текущего режима.
     if (!isOrderingBlocked() && activeMode !== 'none') {
@@ -1048,6 +1104,11 @@ function applyModeHighlight(): void {
     } else {
         mapView.setHighlightLayers(layers);
     }
+	
+	// Подсказка — часть того же состояния выделения. Обновляем её здесь,
+	// чтобы она переключалась на каждом шаге (выбор тайла / отмена / Esc),
+	// а не только при полном renderOrders после submit приказа.
+	renderHint();
 }
 
 ordersButtonsEl.addEventListener('click', (e) => {
@@ -2096,12 +2157,13 @@ mapView.onCancelStep(() => {
 mapView.onTileClick((tileId) => {
     if (isOrderingBlocked()) return;
 
-    if (tileId == null) {
-        modeSelection.tiles = [];
-        mapView.clearSelection();
-        mapView.clearHighlight();
-        return;
-    }
+	if (tileId == null) {
+		modeSelection.tiles = [];
+		mapView.clearSelection();
+		mapView.clearHighlight();
+		renderHint();
+		return;
+	 }
 
     if (activeMode === 'none') return;
 
@@ -2282,7 +2344,7 @@ function calcDefenseBuyNeed(
     return neededBuy;
 }
 
-function buildBotOrders(
+function buildHardBotOrders(
     state: GameState,
     botIdx: number,
     targetTileId: number,
@@ -2504,6 +2566,76 @@ function buildBotOrders(
 }
 
 
+function buildEasyBotOrders(
+    state: GameState,
+    botIdx: number,
+    targetTileId: number,
+): Order[] {
+    const bot = state.countries[botIdx];
+    if (!bot) return [];
+
+    const orders: Order[] = [];
+
+    if (state.turn === 0) {
+        for (const tile of state.tiles) {
+            const retreatId = tile.id < targetTileId ? tile.id - 1 : tile.id + 1;
+            const retreatTile = state.tiles[retreatId];
+            if (!retreatTile || !tile.neighbours.includes(retreatTile)) continue;
+            orders.push({
+                type: 5,
+                owner: bot,
+                tile,
+                retreat_province: retreatTile,
+            });
+        }
+    }
+
+    // 1) Купить на все деньги пехоту (1 пехота = 1 ₵)
+    const buyInf = Math.floor(bot.treasury);
+    if (buyInf > 0) {
+        orders.push({
+            type: 4,
+            owner: bot,
+            infantry: buyInf,
+            cannons: 0,
+        });
+    }
+
+    // 2) Переместить всю пехоту на 1 клетку к столице игрока
+    for (const tile of state.tiles) {
+        if (tile.owner !== bot) continue;
+        const inf = tile.defenders.army.infantry;
+        if (inf <= 0) continue;
+        if (tile.id === targetTileId) continue;
+
+        const nextId = tile.id > targetTileId ? tile.id - 1 : tile.id + 1;
+        const nextTile = state.tiles[nextId];
+        if (!nextTile || !tile.neighbours.includes(nextTile)) continue;
+
+        orders.push({
+            type: 6,
+            owner: bot,
+            from: tile,
+            to: nextTile,
+            infantry: inf,
+            cannons: 0,
+        });
+    }
+
+    return orders;
+}
+
+function buildBotOrders(
+    state: GameState,
+    botIdx: number,
+    targetTileId: number,
+): Order[] {
+    if (BOT_DIFFICULTY === 'easy') {
+        return buildEasyBotOrders(state, botIdx, targetTileId);
+    }
+    return buildHardBotOrders(state, botIdx, targetTileId);
+}
+
 function runTutorialTurn(): void {
     if (!currentState) return;
 
@@ -2644,11 +2776,6 @@ afkBtn.addEventListener('click', async () => {
     }
 });
 
-economyBtn.addEventListener('click', () => {
-    economyViewEnabled = !economyViewEnabled;
-    economyBtn.classList.toggle('active', economyViewEnabled);
-    renderAll();
-});
 
 // ==================== Сеть ====================
 

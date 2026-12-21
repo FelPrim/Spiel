@@ -137,9 +137,25 @@ joinLobbyBtn.addEventListener('click', async () => {
 
 // ================== Обучение (против бота) ==================
 const startTutorialBtn = document.getElementById('start-tutorial');
+const tutorialDifficultyEl = document.getElementById('tutorial-difficulty');
+const tutorialEasyBtn = document.getElementById('tutorial-easy');
+const tutorialHardBtn = document.getElementById('tutorial-hard');
 
-if (startTutorialBtn) {
+if (startTutorialBtn && tutorialDifficultyEl) {
     startTutorialBtn.addEventListener('click', () => {
-        window.location.href = 'game/game.html?tutorial=1';
+        const isHidden = tutorialDifficultyEl.style.display === 'none';
+        tutorialDifficultyEl.style.display = isHidden ? 'flex' : 'none';
+    });
+}
+
+if (tutorialEasyBtn) {
+    tutorialEasyBtn.addEventListener('click', () => {
+        window.location.href = 'game/game.html?tutorial=1&difficulty=easy';
+    });
+}
+
+if (tutorialHardBtn) {
+    tutorialHardBtn.addEventListener('click', () => {
+        window.location.href = 'game/game.html?tutorial=1&difficulty=hard';
     });
 }

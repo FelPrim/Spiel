@@ -592,13 +592,12 @@ export class MapView {
     }
 	
 	/**
-	 * Экономические значения над провинциями (режим «Просмотр экономик»).
-	 * В отличие от setArmies — по одному числу на тайл, без цветных маркеров.
-	 * Рисуется на том же `armyOverlayCanvas`: белый жирный текст с чёрной
-	 * обводкой (читается на любом градиенте), вертикальный центр —
-	 * `points[tileId].y + ARMY_OFFSET`, как у бейджей армий.
+	 * Экономические значения над провинциями (режим «Инвестиции»).
+	 * По одному числу на тайл; опциональный `delta` — прогнозируемый прирост
+	 * на следующем ходу, рисуется зелёным «+N» справа от текущего значения.
+	 * Белый жирный текст с чёрной обводкой, центр — points[tileId].y + ARMY_OFFSET.
 	 */
-	setEconomies(byTileId: Map<number, { value: number }>): void {
+	setEconomies(byTileId: Map<number, { value: number; delta?: number }>): void {
 		const d = this.loadedMapData;
 		if (!d) return;
 		const { W, H, armyOverlayCtx: ctx, tileCenters, info } = d;
@@ -606,17 +605,16 @@ export class MapView {
 		if (byTileId.size === 0) return;
 
 		const FONT_PX = 14;
+		const DELTA_FONT_PX = 12;
 		const ARMY_OFFSET = 6;
+		const DELTA_GAP = 4;
 
-		ctx.textAlign = 'center';
 		ctx.textBaseline = 'middle';
-		ctx.font = `bold ${FONT_PX}px sans-serif`;
 		ctx.lineWidth = Math.max(2, FONT_PX / 7);
 		ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
-		ctx.fillStyle = '#ffffff';
 
 		const pts = info.points;
-		for (const [tileId, { value }] of byTileId) {
+		for (const [tileId, { value, delta }] of byTileId) {
 			if (!Number.isInteger(tileId) || tileId < 0 || tileId >= info.colors.length) continue;
 			let cx: number | null = null, baseY: number | null = null;
 			if (pts && pts[tileId]) { cx = pts[tileId]!.x; baseY = pts[tileId]!.y; }
@@ -626,12 +624,42 @@ export class MapView {
 				cx = c.x; baseY = c.y;
 			}
 			const cy = baseY + ARMY_OFFSET;
-			const text = String(value);
-			ctx.strokeText(text, cx, cy);
-			ctx.fillText(text, cx, cy);
+			const valueText = String(value);
+			const deltaFmt = delta != null && delta > 0 ? MapView.formatDelta(delta) : null;
+			const deltaText = deltaFmt ? `+${deltaFmt}` : '';
+
+			ctx.font = `bold ${FONT_PX}px sans-serif`;
+			const wValue = ctx.measureText(valueText).width;
+			ctx.font = `bold ${DELTA_FONT_PX}px sans-serif`;
+			const wDelta = deltaText ? ctx.measureText(deltaText).width : 0;
+			const totalW = wValue + (deltaText ? DELTA_GAP + wDelta : 0);
+			let x = cx - totalW / 2;
+
+			ctx.textAlign = 'left';
+			ctx.font = `bold ${FONT_PX}px sans-serif`;
+			ctx.fillStyle = '#ffffff';
+			ctx.strokeText(valueText, x, cy);
+			ctx.fillText(valueText, x, cy);
+			x += wValue;
+
+			if (deltaText) {
+				x += DELTA_GAP;
+				ctx.font = `bold ${DELTA_FONT_PX}px sans-serif`;
+				ctx.fillStyle = '#4ade80';
+				ctx.strokeText(deltaText, x, cy);
+				ctx.fillText(deltaText, x, cy);
+			}
 		}
 	}
-	
+
+	/** «+50», «+5.2», «+0.05»; null, если прирост округляется до нуля. */
+	private static formatDelta(d: number): string | null {
+		let s: string;
+		if (d >= 10) s = String(Math.round(d));
+		else if (d >= 1) s = d.toFixed(1).replace(/\.0$/, '');
+		else s = d.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
+		return s === '0' ? null : s;
+	}
 	static readonly COUNTRY_ALPHA = 160;
 
     destroy(): void {

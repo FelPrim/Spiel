@@ -135,3 +135,39 @@ button:active {
     color: var(--text-cool);
     text-align: center;
 }
+/* ============ Обучение: выбор сложности ============ */
+#tutorial-difficulty {
+    display: flex;
+    gap: 0.5rem;
+    width: 100%;
+}
+
+#tutorial-difficulty button {
+    flex: 1 1 0;
+    min-width: 0;
+    box-sizing: border-box;
+    margin-top: 0;
+    padding: 0.85rem 0.5rem;
+    text-align: center;
+}
+
+/* ============ Компактный зазор: лобби → «Обучение» ============ */
+#main-menu {
+    gap: 0.75rem;
+}
+
+#main-menu button {
+    margin-top: 0;
+}
+
+#lobby-controls {
+    gap: 0.5rem;
+}
+
+#lobby-status {
+    min-height: 0;
+}
+
+#lobby-status:empty {
+    display: none;
+}
