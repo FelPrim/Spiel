@@ -223,26 +223,60 @@ interface TurnEntry {
 
 let turns: TurnEntry[] = [];
 let viewingIndex = 0;
+/**
+ * Фаза внутри записи. Запись i хранит ДВА снимка одного перехода:
+ * movement (середина хода) и final (результат). Раньше фаза выводилась
+ * из индекса, и у последней записи всегда брался final — движение
+ * свежего хода было недостижимо, «Назад» прыгало на предпоследний ход.
+ */
+let viewingPhase: 'movement' | 'final' = 'final';
+
 const parsedCache = new Map<string, GameState>();
 
-function isViewingHistory(): boolean {
-    return turns.length > 0 && viewingIndex < turns.length - 1;
+/** Живой вид = final последней записи. Всё остальное — история. */
+function isAtLive(): boolean {
+    return turns.length > 0
+        && viewingIndex === turns.length - 1
+        && viewingPhase === 'final';
 }
 
-function displayPhaseFor(i: number): 'movement' | 'final' {
-    if (i === turns.length - 1) return 'final';
-    const e = turns[i];
-    return e && e.movement ? 'movement' : 'final';
+function isViewingHistory(): boolean {
+    return turns.length > 0 && !isAtLive();
+}
+
+/** Фаза текущего вида с учётом наличия movement-снимка. */
+function currentPhase(): 'movement' | 'final' {
+    const e = turns[viewingIndex];
+    return e && e.movement && viewingPhase === 'movement' ? 'movement' : 'final';
+}
+
+interface ViewStep { index: number; phase: 'movement' | 'final'; }
+
+/** Плоская лента шагов: движение → итог для каждого хода. */
+function viewSteps(): ViewStep[] {
+    const steps: ViewStep[] = [];
+    for (let i = 0; i < turns.length; i++) {
+        if (turns[i]!.movement) steps.push({ index: i, phase: 'movement' });
+        steps.push({ index: i, phase: 'final' });
+    }
+    return steps;
+}
+
+function currentStepPos(steps: ViewStep[]): number {
+    const phase = currentPhase();
+    for (let i = 0; i < steps.length; i++) {
+        if (steps[i]!.index === viewingIndex && steps[i]!.phase === phase) return i;
+    }
+    return Math.max(0, steps.length - 1);
 }
 
 function getDisplayState(): GameState | null {
     if (turns.length === 0) return null;
-    const i = viewingIndex;
-    const e = turns[i];
+    const e = turns[viewingIndex];
     if (!e) return null;
-    const phase = displayPhaseFor(i);
-    if (i === turns.length - 1 && phase === 'final') return currentState;
-    const key = `${i}-${phase}`;
+    if (isAtLive()) return currentState;
+    const phase = currentPhase();
+    const key = `${viewingIndex}-${phase}`;
     const cached = parsedCache.get(key);
     if (cached) return cached;
     const src = phase === 'movement' && e.movement ? e.movement : e.final;
@@ -514,42 +548,53 @@ function renderArrows(): void {
     // отступления своей страны из currentState, затем накладываем
     // черновики — они перекрывают сохранённое значение по тайлу-источнику.
     if (!isViewingHistory()) {
-		// Стрелки отступления видны только в режиме «Отступление» на живом
-		// ходу. Order 5 персистентен: сохранённые точки из currentState +
-		// черновики поверх (черновик перекрывает сохранённое по тайлу).
-		const showRetreat = activeMode === 'retreat' && !isOrderingBlocked();
-		const retreatByTile = new Map<number, SerializedOrder>();
-		if (showRetreat) {
-			const state = getDisplayState();
-			if (state && yourCountryIdx != null) {
-				for (const t of state.tiles) {
-					const rp = t.retreat_province[yourCountryIdx];
-					if (rp) {
-						retreatByTile.set(t.id, {
-							type: 5,
-							owner: yourCountryIdx,
-							tile: t.id,
-							retreat_province: rp.id,
-						});
-					}
-				}
-			}
-		}
-		const nonRetreatPending: SerializedOrder[] = [];
-		for (const o of pendingOrders) {
-			const so = orderToJSON(o);
-			if (so.type === 5 && so.tile != null) {
-				if (showRetreat) retreatByTile.set(so.tile, so);
-			} else {
-				nonRetreatPending.push(so);
-			}
-		}
-		for (const so of retreatByTile.values()) drawOne(so);
-		for (const so of nonRetreatPending) drawOne(so);
-		return;
-	}
+        // Режимы, в которых карта посвящена одной задаче и стрелки
+        // перемещения/поддержек только мешают:
+        //   «Отступление» — видны исключительно точки отступления;
+        //   «Инвестиции»  — карта раскрашена экономиками, стрелок нет вовсе.
+        // После «Готов» (blocked) режим считается неактивным, поэтому
+        // отправленные приказы снова видны в ожидании других игроков.
+        const modeActive = !isOrderingBlocked();
+        const retreatFocus = modeActive && activeMode === 'retreat';
+        const hideTroopArrows = modeActive
+            && (activeMode === 'retreat' || activeMode === 'invest');
+
+        // Order 5 персистентен: сохранённые точки из currentState,
+        // поверх них — черновики (черновик перекрывает по тайлу-источнику).
+        const retreatByTile = new Map<number, SerializedOrder>();
+        if (retreatFocus) {
+            const state = getDisplayState();
+            if (state && yourCountryIdx != null) {
+                for (const t of state.tiles) {
+                    const rp = t.retreat_province[yourCountryIdx];
+                    if (rp) {
+                        retreatByTile.set(t.id, {
+                            type: 5,
+                            owner: yourCountryIdx,
+                            tile: t.id,
+                            retreat_province: rp.id,
+                        });
+                    }
+                }
+            }
+        }
+
+        const nonRetreatPending: SerializedOrder[] = [];
+        for (const o of pendingOrders) {
+            const so = orderToJSON(o);
+            if (so.type === 5 && so.tile != null) {
+                if (retreatFocus) retreatByTile.set(so.tile, so);
+            } else if (!hideTroopArrows) {
+                nonRetreatPending.push(so);
+            }
+        }
+
+        for (const so of retreatByTile.values()) drawOne(so);
+        for (const so of nonRetreatPending) drawOne(so);
+        return;
+    }
     // История: стрелки применённых приказов в фазе движения.
-    if (displayPhaseFor(viewingIndex) !== 'movement') return;
+    if (currentPhase() !== 'movement') return;
 
     // Сначала — точки отступления из состояния этого хода: они
     // персистентны, и в entry.orders их может не быть для ходов, где
@@ -585,7 +630,7 @@ function renderTurnInfo(): void {
     const e = turns[viewingIndex];
     if (!e) { turnNumberEl.textContent = '—'; return; }
     let text = String(e.turn);
-    if (displayPhaseFor(viewingIndex) === 'movement') text += ' (движение)';
+    if (currentPhase() === 'movement') text += ' (движение)';
     if (isViewingHistory()) text += ' · история';
     turnNumberEl.textContent = text;
     updateTutorialBackground(e.turn);
@@ -651,16 +696,15 @@ function isEconomyViewActive(): boolean {
 }
 
 function updateViewButtons(): void {
-    const hasTurns = turns.length > 0;
-    const hasBack = hasTurns && viewingIndex > 0;
-    const hasForward = hasTurns && viewingIndex < turns.length - 1;
-    const pendingTurns = hasTurns ? (turns.length - 1 - viewingIndex) : 0;
+    const steps = viewSteps();
+    const pos = currentStepPos(steps);
+    const hasBack = pos > 0;
+    const hasForward = pos < steps.length - 1;
+    const pending = steps.length - 1 - pos;
     backBtn.hidden = !hasBack;
     forwardBtn.hidden = !hasForward;
-    forwardBtn.textContent = pendingTurns > 1
-        ? `Вперёд ▶ (+${pendingTurns})`
-        : 'Вперёд ▶';
-    turnViewBar.hidden = !hasTurns || (!hasBack && !hasForward);
+    forwardBtn.textContent = pending > 1 ? `Вперёд ▶ (+${pending})` : 'Вперёд ▶';
+    turnViewBar.hidden = steps.length <= 1 || (!hasBack && !hasForward);
 }
 
 function describeOrder(o: Order): string {
@@ -731,6 +775,15 @@ function renderOrders(): void {
     }
 
     ordersPanel.classList.toggle('locked', blocked);
+
+    const movementView = currentPhase() === 'movement';
+    ordersPanel.classList.toggle('viewing-movement', movementView);
+    const viewBanner = document.getElementById('orders-view-banner');
+    if (viewBanner) {
+        viewBanner.textContent = movementView
+            ? `Ход ${turns[viewingIndex]?.turn ?? '—'} · фаза движения: войска уже вышли, бои ещё не разрешены. «Вперёд ▶» — итог хода.`
+            : '';
+    }
 
     renderHint();
 
@@ -1177,9 +1230,13 @@ window.addEventListener('keydown', (e) => {
 // ==================== Навигация по ходам ====================
 
 function navigateBy(delta: number): void {
-    const next = viewingIndex + delta;
-    if (next < 0 || next >= turns.length) return;
-    viewingIndex = next;
+    const steps = viewSteps();
+    if (steps.length === 0) return;
+    const next = currentStepPos(steps) + delta;
+    if (next < 0 || next >= steps.length) return;
+    const step = steps[next]!;
+    viewingIndex = step.index;
+    viewingPhase = step.phase;
     modeSelection.tiles = [];
     closeAllOrderModals();
     mapView.clearSelection();
@@ -1768,10 +1825,11 @@ interface ConfirmModalConfig {
 let confirmModalConfig: ConfirmModalConfig | null = null;
 
 function openConfirmModal(cfg: ConfirmModalConfig): void {
-    confirmModalConfig = cfg;
-    confirmTitleEl.textContent = cfg.title;
-    confirmBodyEl.textContent = cfg.body;
-    confirmModal.hidden = false;
+	confirmModalConfig = cfg;
+	confirmTitleEl.textContent = cfg.title;
+	confirmBodyEl.textContent = cfg.body;
+	confirmModal.hidden = false;
+	confirmOkEl.focus({ preventScroll: true });
 }
 
 function closeConfirmModal(): void {
@@ -2654,7 +2712,7 @@ function runTutorialTurn(): void {
     });
     const finalState = toJSON(next);
 
-    const wasAtEnd = viewingIndex === turns.length - 1;
+    const wasAtEnd = isAtLive();
     turns.push({
         turn: next.turn,
         movement: movementSnapshot,
@@ -2664,7 +2722,7 @@ function runTutorialTurn(): void {
 
     currentState = fromJSON(finalState);
     parsedCache.clear();
-    if (wasAtEnd) viewingIndex = turns.length - 1;
+    if (wasAtEnd) { viewingIndex = turns.length - 1; viewingPhase = 'final'; }
 
     accumulatedOrders = [];
     keepAmount = 0;
@@ -2922,7 +2980,7 @@ async function bootstrapTutorial(): Promise<void> {
         orders: [],
     }];
     viewingIndex = 0;
-
+	viewingPhase = 'final';
     syncInvestOrder();
     renderAll();
 }
@@ -2965,6 +3023,7 @@ async function bootstrap(): Promise<void> {
             orders: e.orders,
         }));
         viewingIndex = turns.length - 1;
+		viewingPhase = 'final';
         const last = turns[turns.length - 1]!;
         currentState = fromJSON(last.final);
     } else {
@@ -2978,6 +3037,7 @@ async function bootstrap(): Promise<void> {
                 orders: [],
             }];
             viewingIndex = 0;
+			viewingPhase = 'final';
         }
     }
     syncInvestOrder();
@@ -3072,7 +3132,7 @@ async function bootstrap(): Promise<void> {
 				currentState = fromJSON(data.state);
 				parsedCache.clear();                          // ← остаётся
 
-				if (wasAtEnd) viewingIndex = turns.length - 1;
+				if (wasAtEnd) { viewingIndex = turns.length - 1; viewingPhase = 'final'; }
 
 				accumulatedOrders = [];
 				// Invest-черновик персистентен: сохраняем, пересинхронизируем

@@ -543,3 +543,322 @@
 }
 
 #orders-warning[hidden] { display: none; }
+
+/* ============ Текстовый слой карты: векторный, чёткий на любом зуме ============ */
+@property --px { syntax: '<length>'; inherits: true; initial-value: 1px; }
+@property --tx { syntax: '<length>'; inherits: true; initial-value: 0px; }
+@property --ty { syntax: '<length>'; inherits: true; initial-value: 0px; }
+@property --s  { syntax: '<number>'; inherits: true; initial-value: 1; }
+
+#map-text-layer {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    z-index: 2;
+    pointer-events: none;
+    user-select: none;
+    --px: 1px;
+    --tx: 0px;
+    --ty: 0px;
+    --s: 1;
+    font-family: ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif;
+    font-variant-numeric: tabular-nums;
+    text-rendering: geometricPrecision;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+
+#map-arrow-overlay { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none; overflow: visible; }
+#map-label-overlay { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+#map-army-overlay  { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
+.map-arrow-labels  { position: absolute; inset: 0; z-index: 4; pointer-events: none; }
+
+#map-army-overlay.has-hot { z-index: 6; }
+.map-arrow-labels.has-hot { z-index: 7; }
+
+/* ---- Имена провинций ---- */
+.map-label {
+    position: absolute;
+    left: 0;
+    top: 0;
+    white-space: nowrap;
+    transform:
+        translate(calc(var(--mx, 0) * var(--px) + var(--tx)),
+                  calc(var(--my, 0) * var(--px) + var(--ty)))
+        translate(-50%, -100%);
+    font-size: max(10px, calc(14 * var(--px)));
+    font-weight: 800;
+    letter-spacing: 0.01em;
+    color: #ffffff;
+    paint-order: stroke fill;
+    -webkit-text-stroke-width: max(1.2px, calc(3 * var(--px)));
+    -webkit-text-stroke-color: #05070a;
+}
+
+/* ---- Бейджи армий и экономик ---- */
+.map-army-container,
+.map-economy-badge {
+    position: absolute;
+    left: 0;
+    top: 0;
+    white-space: nowrap;
+    pointer-events: auto;
+    transform:
+        translate(calc(var(--mx, 0) * var(--px) + var(--tx)),
+                  calc(var(--my, 0) * var(--px) + var(--ty)))
+        translate(-50%, -50%);
+    transition: opacity 0.16s ease, filter 0.16s ease;
+}
+
+.map-army-container {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: max(1px, calc(2 * var(--px)));
+}
+
+.map-army-badge {
+    display: flex;
+    align-items: center;
+    gap: max(2px, calc(4 * var(--px)));
+    padding: max(1px, calc(2 * var(--px))) max(3px, calc(6 * var(--px)));
+    border-radius: max(2px, calc(4 * var(--px)));
+    background: rgba(255, 255, 255, 0.92);
+    box-shadow: 0 max(1px, calc(1 * var(--px))) max(2px, calc(3 * var(--px))) rgba(0, 0, 0, 0.45);
+    line-height: 1;
+}
+
+.map-army-badge .inf-icon { font-size: max(16px, calc(39 * var(--px))); line-height: 1; }
+.map-army-badge .can-icon { font-size: max(13px, calc(31 * var(--px))); line-height: 1; }
+
+.map-army-badge .inf-text,
+.map-army-badge .slash,
+.map-army-badge .can-text {
+    font-size: max(9px, calc(14 * var(--px)));
+    font-weight: 700;
+    color: #1c1c1c;
+}
+
+.map-economy-badge {
+    display: flex;
+    align-items: baseline;
+    gap: max(2px, calc(5 * var(--px)));
+    font-weight: 800;
+    letter-spacing: 0.01em;
+    color: #ffffff;
+    paint-order: stroke fill;
+    -webkit-text-stroke-width: max(1.6px, calc(3.4 * var(--px)));
+    -webkit-text-stroke-color: #05070a;
+}
+
+.map-economy-badge .eco-value { font-size: max(12px, calc(20 * var(--px))); }
+
+.map-economy-badge .economy-delta {
+    font-size: max(10px, calc(15 * var(--px)));
+    color: #4ade80;
+    paint-order: stroke fill;
+    -webkit-text-stroke-width: max(1.3px, calc(2.8 * var(--px)));
+    -webkit-text-stroke-color: #05070a;
+}
+
+/* Hover-подъём бейджа тайла */
+#map-army-overlay.has-hot > :not(.is-hot) { opacity: 0.26; }
+
+.map-army-container.is-hot,
+.map-economy-badge.is-hot {
+    z-index: 5;
+    filter: drop-shadow(0 0 5px rgba(255, 255, 255, 0.65));
+}
+
+/* ============ Стрелки приказов ============ */
+#map-arrow-overlay .a-move  { --lw-base: max(4.6px, calc(1.4px / var(--s, 1))); }
+#map-arrow-overlay .a-sup   { --lw-base: max(3.4px, calc(1.1px / var(--s, 1))); }
+#map-arrow-overlay .a-def   { --lw-base: max(3.6px, calc(1.2px / var(--s, 1))); }
+#map-arrow-overlay .a-ret   { --lw-base: max(2.6px, calc(1px   / var(--s, 1))); opacity: 0.9; }
+
+#map-arrow-overlay .arrow { --lw: var(--lw-base); transition: opacity 0.16s ease; }
+#map-arrow-overlay .arrow.is-hot { --lw: calc(var(--lw-base) * 1.32); }
+
+#map-arrow-overlay .arrow-case {
+    fill: none;
+    stroke: rgba(4, 7, 11, 0.85);
+    stroke-width: calc(var(--lw) + 3.4px);
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    transition: stroke-width 0.16s ease;
+}
+
+#map-arrow-overlay .arrow.is-hot .arrow-case { stroke-width: calc(var(--lw) + 5px); }
+
+#map-arrow-overlay .arrow-line {
+    fill: none;
+    stroke-width: var(--lw);
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    transition: stroke-width 0.16s ease;
+}
+
+#map-arrow-overlay .arrow-head,
+#map-arrow-overlay .arrow-node {
+    stroke: rgba(4, 7, 11, 0.85);
+    stroke-width: max(1.6px, calc(0.6px / var(--s, 1)));
+    stroke-linejoin: round;
+}
+
+#map-arrow-overlay.has-hot .arrow:not(.is-hot) { opacity: 0.18; }
+
+/* Широкая прозрачная зона наведения; события всплывают к #viewport,
+   поэтому клики по карте продолжают работать как раньше. */
+#map-arrow-overlay .arrow-hit {
+    fill: none;
+    stroke: transparent;
+    stroke-width: max(18px, calc(13px / var(--s, 1)));
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    pointer-events: stroke;
+}
+
+/* ---- Подписи численности у стрелок ---- */
+.map-arrow-badge {
+    position: absolute;
+    left: 0;
+    top: 0;
+    pointer-events: auto;
+    transform:
+        translate(calc(var(--mx, 0) * var(--px) + var(--tx)),
+                  calc(var(--my, 0) * var(--px) + var(--ty)))
+        translate(-50%, -50%);
+    display: flex;
+    align-items: center;
+    gap: max(2px, calc(3 * var(--px)));
+    padding: max(1px, calc(2 * var(--px))) max(4px, calc(8 * var(--px)));
+    border-radius: max(6px, calc(14 * var(--px)));
+    background: linear-gradient(180deg, #ffffff 0%, #e9eef4 100%);
+    border: max(1.2px, calc(1.7 * var(--px))) solid var(--own, #ffffff);
+    box-shadow: 0 max(1px, calc(2 * var(--px))) max(4px, calc(6 * var(--px))) rgba(4, 7, 11, 0.45);
+    white-space: nowrap;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    transition: opacity 0.16s ease, filter 0.16s ease;
+}
+
+.map-arrow-badge.is-sup,
+.map-arrow-badge.is-def {
+    background: linear-gradient(180deg, #ffffff 0%, #e4ebf3 100%);
+    border-style: dashed;
+}
+
+.map-arrow-badge .inf-icon,
+.map-arrow-badge .can-icon {
+    color: var(--own, #1c1c1c);
+    line-height: 1;
+    -webkit-text-stroke: max(0.4px, calc(0.7 * var(--px))) rgba(4, 7, 11, 0.55);
+}
+
+.map-arrow-badge .inf-icon { font-size: max(12px, calc(28 * var(--px))); }
+.map-arrow-badge .can-icon { font-size: max(10px, calc(23 * var(--px))); }
+
+.map-arrow-badge .num {
+    font-size: max(9px, calc(13 * var(--px)));
+    font-weight: 800;
+    color: #0d1117;
+}
+
+.map-arrow-badge .slash {
+    font-size: max(8px, calc(11 * var(--px)));
+    font-weight: 700;
+    color: rgba(13, 17, 23, 0.4);
+}
+
+.map-arrow-labels.has-hot > .map-arrow-badge:not(.is-hot) { opacity: 0.22; }
+
+.map-arrow-badge.is-hot {
+    z-index: 5;
+    filter: drop-shadow(0 0 6px rgba(255, 255, 255, 0.7));
+}
+/* ============ Пехотный кружок: канвас-приподъём и чуть крупнее ============ */
+/* translateY(-0.06em) = ровно circleNudge = -circleFontSize * 0.06 из
+   canvas-версии: сдвиг пропорционален текущему кеглю и масштабу карты. */
+.map-army-badge .inf-icon {
+    font-size: max(18px, calc(42 * var(--px, 1px)));
+    line-height: 1;
+    transform: translateY(-0.06em);
+}
+
+.map-arrow-badge .inf-icon {
+    font-size: max(13px, calc(30 * var(--px, 1px)));
+    line-height: 1;
+    transform: translateY(-0.06em);
+}
+
+/* ============ Численность армии: без белой подложки ============ */
+.map-army-badge {
+    background: none;
+    box-shadow: none;
+    border: 0;
+    padding: 0;
+    border-radius: 0;
+    color: #ffffff;
+    gap: max(2px, calc(3 * var(--px, 1px)));
+}
+
+.map-army-badge .inf-text,
+.map-army-badge .can-text,
+.map-army-badge .slash {
+    color: #ffffff;
+    font-weight: 800;
+    paint-order: stroke fill;
+    -webkit-text-stroke-width: max(1.1px, calc(2.6 * var(--px, 1px)));
+    -webkit-text-stroke-color: #05070a;
+}
+
+.map-army-badge .slash {
+    opacity: 0.85;
+    -webkit-text-stroke-width: max(0.9px, calc(2 * var(--px, 1px)));
+}
+
+/* Иконки остаются цвета страны (inline-color из mapview), но получают
+   тёмную окантовку — иначе кружок сливался бы с провинцией того же цвета. */
+.map-army-badge .inf-icon,
+.map-army-badge .can-icon {
+    paint-order: stroke fill;
+    -webkit-text-stroke-width: max(0.8px, calc(1.6 * var(--px, 1px)));
+    -webkit-text-stroke-color: #05070a;
+}
+
+/* ============ Подписи у стрелок: без светлой подложки ============ */
+.map-arrow-badge,
+.map-arrow-badge.is-sup,
+.map-arrow-badge.is-def {
+    background: none;
+    border: 0;
+    box-shadow: none;
+    padding: 0;
+    border-radius: 0;
+    gap: max(2px, calc(3 * var(--px, 1px)));
+}
+
+.map-arrow-badge .num {
+    color: #ffffff;
+    font-weight: 800;
+    paint-order: stroke fill;
+    -webkit-text-stroke-width: max(1px, calc(2.4 * var(--px, 1px)));
+    -webkit-text-stroke-color: #05070a;
+}
+
+.map-arrow-badge .slash {
+    color: #ffffff;
+    opacity: 0.85;
+    paint-order: stroke fill;
+    -webkit-text-stroke-width: max(0.9px, calc(2 * var(--px, 1px)));
+    -webkit-text-stroke-color: #05070a;
+}
+
+/* Иконки остаются цвета страны, но контур усилен до уровня бейджей тайла —
+   иначе кружок сливается с провинцией того же цвета. */
+.map-arrow-badge .inf-icon,
+.map-arrow-badge .can-icon {
+    paint-order: stroke fill;
+    -webkit-text-stroke-width: max(0.8px, calc(1.6 * var(--px, 1px)));
+    -webkit-text-stroke-color: #05070a;
+}

@@ -1,6 +1,6 @@
 // client/shared/mapview.ts
 import JSZip from 'jszip';
-import { createArrowOverlay } from '../game/arrow';
+import { attachHoverRaise, createArrowOverlay, resetHoverLayer, setArrowCamera } from '../game/arrow';
 
 export interface Bounds {
     x: number; y: number; w: number; h: number;
@@ -31,11 +31,11 @@ export interface LoadedMapData {
     overlayCtx: CanvasRenderingContext2D;
     countryOverlayCanvas: HTMLCanvasElement;
     countryOverlayCtx: CanvasRenderingContext2D;
-    armyOverlayCanvas: HTMLCanvasElement;
-    armyOverlayCtx: CanvasRenderingContext2D;
-    labelOverlayCanvas: HTMLCanvasElement;
-    labelOverlayCtx: CanvasRenderingContext2D;
-    highlightOverlayCanvas: HTMLCanvasElement;
+    
+	labelOverlayDiv: HTMLDivElement;
+	armyOverlayDiv: HTMLDivElement;
+    
+	highlightOverlayCanvas: HTMLCanvasElement;
     highlightOverlayCtx: CanvasRenderingContext2D;
     arrowOverlay: SVGSVGElement;
 
@@ -121,6 +121,10 @@ export class MapView {
     private readonly _onDblClick: (e: MouseEvent) => void;
     private readonly _onKeyDown: (e: KeyboardEvent) => void;
     private readonly _onContextMenu: (e: MouseEvent) => void;
+	
+	private _transformRaf = 0;
+	public readonly mapTextLayer: HTMLDivElement;
+	private _resizeObs: ResizeObserver | null = null;
 
     constructor(viewport: HTMLElement) {
         if (!viewport) throw new Error('MapView: viewport is required');
@@ -133,6 +137,25 @@ export class MapView {
             viewport.appendChild(mapDisplay);
         }
         this.mapDisplay = mapDisplay;
+
+		let mapTextLayer = viewport.querySelector<HTMLDivElement>('#map-text-layer');
+		if (!mapTextLayer) {
+			mapTextLayer = document.createElement('div');
+			mapTextLayer.id = 'map-text-layer';
+			viewport.appendChild(mapTextLayer);
+		}
+		this.mapTextLayer = mapTextLayer;
+		this.mapTextLayer.style.setProperty('--px', '1px');
+		this.mapTextLayer.style.setProperty('--tx', '0px');
+		this.mapTextLayer.style.setProperty('--ty', '0px');
+		this.mapTextLayer.style.setProperty('--s', '1');
+
+		if (typeof ResizeObserver !== 'undefined') {
+			this._resizeObs = new ResizeObserver(() => this.flushTransform());
+			this._resizeObs.observe(viewport);
+		}
+		
+
 
         this._onPointerDown = this.handlePointerDown.bind(this);
         this._onPointerMove = this.handlePointerMove.bind(this);
@@ -269,23 +292,11 @@ export class MapView {
             const countryOverlayCtx = countryOverlayCanvas.getContext('2d');
             if (!countryOverlayCtx) throw new Error('Не удалось получить 2D-контекст для country overlay');
 
-            const labelOverlayCanvas = document.createElement('canvas');
-            labelOverlayCanvas.id = 'map-label-overlay';
-            labelOverlayCanvas.width = W; labelOverlayCanvas.height = H;
-            labelOverlayCanvas.style.position = 'absolute';
-            labelOverlayCanvas.style.top = '0'; labelOverlayCanvas.style.left = '0';
-            labelOverlayCanvas.style.pointerEvents = 'none';
-            const labelOverlayCtx = labelOverlayCanvas.getContext('2d');
-            if (!labelOverlayCtx) throw new Error('Не удалось получить 2D-контекст для label overlay');
+			const labelOverlayDiv = document.createElement('div');
+			labelOverlayDiv.id = 'map-label-overlay';
 
-            const armyOverlayCanvas = document.createElement('canvas');
-            armyOverlayCanvas.id = 'map-army-overlay';
-            armyOverlayCanvas.width = W; armyOverlayCanvas.height = H;
-            armyOverlayCanvas.style.position = 'absolute';
-            armyOverlayCanvas.style.top = '0'; armyOverlayCanvas.style.left = '0';
-            armyOverlayCanvas.style.pointerEvents = 'none';
-            const armyOverlayCtx = armyOverlayCanvas.getContext('2d');
-            if (!armyOverlayCtx) throw new Error('Не удалось получить 2D-контекст для army overlay');
+			const armyOverlayDiv = document.createElement('div');
+			armyOverlayDiv.id = 'map-army-overlay';
 
             const highlightOverlayCanvas = document.createElement('canvas');
             highlightOverlayCanvas.id = 'map-highlight-overlay';
@@ -297,29 +308,36 @@ export class MapView {
             if (!highlightOverlayCtx) throw new Error('Не удалось получить 2D-контекст для highlight overlay');
 
             this.mapDisplay.innerHTML = '';
+			// Старые текстовые оверлеи предыдущей карты обязательно удаляем,
+			// иначе при смене версии карты они накапливаются в слое.
+			this.mapTextLayer.replaceChildren();
 
-            const img = document.createElement('img');
-            img.src = mapUrl;
-            img.alt = 'Загруженная карта';
-            img.id = 'loaded-map-image';
-            img.draggable = false;
-            this.mapDisplay.appendChild(img);
-            this.mapDisplay.appendChild(countryOverlayCanvas);
-            this.mapDisplay.appendChild(labelOverlayCanvas);
-            this.mapDisplay.appendChild(armyOverlayCanvas);
-            this.mapDisplay.appendChild(overlayCanvas);
-            this.mapDisplay.appendChild(highlightOverlayCanvas);
+			const img = document.createElement('img');
+			img.src = mapUrl;
+			img.alt = 'Загруженная карта';
+			img.id = 'loaded-map-image';
+			img.draggable = false;
 
-            const arrowOverlay = createArrowOverlay(this.mapDisplay, W, H);
+			this.mapDisplay.appendChild(img);
+			this.mapDisplay.appendChild(countryOverlayCanvas);
+			this.mapDisplay.appendChild(overlayCanvas);
+			this.mapDisplay.appendChild(highlightOverlayCanvas);
+
+			this.mapTextLayer.appendChild(labelOverlayDiv);
+			this.mapTextLayer.appendChild(armyOverlayDiv);
+
+			const arrowOverlay = createArrowOverlay(this.mapDisplay, W, H);
 
             this.loadedMapData = {
                 mapBlob, mapUrl, W, H,
                 voronojCanvas, voronojData32, provinceIndices, tileCenters,
                 overlayCanvas, overlayCtx,
                 countryOverlayCanvas, countryOverlayCtx,
-                armyOverlayCanvas, armyOverlayCtx,
-                labelOverlayCanvas, labelOverlayCtx,
-                highlightOverlayCanvas, highlightOverlayCtx,
+                
+				labelOverlayDiv,
+				armyOverlayDiv,
+                
+				highlightOverlayCanvas, highlightOverlayCtx,
                 arrowOverlay,
                 info,
                 selectedIndex: -1,
@@ -421,38 +439,41 @@ export class MapView {
         d.highlightOverlayCtx.clearRect(0, 0, d.W, d.H);
     }
 
+	/** Якорь тайла в координатах карты: info.points, иначе центр bbox. */
+	private anchorOf(tileId: number): { x: number; y: number } | null {
+		const d = this.loadedMapData;
+		if (!d) return null;
+		if (!Number.isInteger(tileId) || tileId < 0 || tileId >= d.info.colors.length) return null;
+		const p = d.info.points?.[tileId];
+		if (p) return { x: p.x, y: p.y };
+		const c = d.tileCenters[tileId];
+		if (!c || c.x < 0) return null;
+		return { x: c.x, y: c.y };
+	}
+
+	/** Координаты пишутся в CSS-переменные, а не в left/top. */
+	private placeText(el: HTMLElement, x: number, y: number): void {
+		el.style.setProperty('--mx', String(x));
+		el.style.setProperty('--my', String(y));
+	}
+
     /** Подписи провинций (имена из `lobby.renames`). */
     setTileLabels(labels: Map<number, string>): void {
-        const d = this.loadedMapData;
-        if (!d) return;
-        const { W, H, labelOverlayCtx, info, tileCenters } = d;
-        labelOverlayCtx.clearRect(0, 0, W, H);
-        if (labels.size === 0) return;
-
-        const fontSize = Math.max(14, Math.round(W / 40));
-        const LABEL_OFFSET = Math.round(fontSize / 2);
-        labelOverlayCtx.font = `bold ${fontSize}px sans-serif`;
-        labelOverlayCtx.textAlign = 'center';
-        labelOverlayCtx.textBaseline = 'bottom';
-        labelOverlayCtx.lineWidth = Math.max(2, fontSize / 7);
-        labelOverlayCtx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
-        labelOverlayCtx.fillStyle = '#ffffff';
-
-        const pts = info.points;
-        for (const [tileId, name] of labels) {
-            if (!name) continue;
-            let x: number | null = null, y: number | null = null;
-            if (pts && pts[tileId]) { x = pts[tileId]!.x; y = pts[tileId]!.y; }
-            if (x == null || y == null) {
-                const c = tileCenters[tileId];
-                if (!c || c.x < 0) continue;
-                x = c.x; y = c.y;
-            }
-            const labelY = y - LABEL_OFFSET;
-            labelOverlayCtx.strokeText(name, x, labelY);
-            labelOverlayCtx.fillText(name, x, labelY);
-        }
-    }
+		const d = this.loadedMapData;
+		if (!d) return;
+		const frag = document.createDocumentFragment();
+		for (const [tileId, name] of labels) {
+			if (!name) continue;
+			const a = this.anchorOf(tileId);
+			if (!a) continue;
+			const el = document.createElement('div');
+			el.className = 'map-label';
+			this.placeText(el, a.x, a.y - 7);
+			el.textContent = name;
+			frag.appendChild(el);
+		}
+		d.labelOverlayDiv.replaceChildren(frag);
+	}
 
     /**
      * Отрисовать страны поверх карты. Каждый тайл закрашивается цветом:
@@ -485,15 +506,7 @@ export class MapView {
         countryOverlayCtx.putImageData(imgData, 0, 0);
     }
 
-    /**
-     * Численность армий над провинциями.
-     *
-     * На каждый тайл — массив бейджей. Бейджи рисуются столбиком,
-     * вертикальный блок центрирован вокруг точки `points[tileId]`
-     * со сдвигом вниз на ARMY_OFFSET (совпадает с положением одного
-     * бейджа в старой версии). Порядок массива = порядок сверху вниз:
-     * garrison первым, phantom-восставшие ниже.
-     */
+
     /**
      * Численность армий над провинциями. На каждый тайл — массив бейджей.
      * Порядок массива = порядок сверху вниз: garrison первым, phantom
@@ -501,95 +514,70 @@ export class MapView {
      * вокруг `points[tileId] + ARMY_OFFSET`.
      */
     setArmies(
-        byTileId: Map<number, Array<{ inf: number; can: number; color?: string }>>,
-    ): void {
-        const d = this.loadedMapData;
-        if (!d) return;
-        const { W, H, armyOverlayCtx: ctx, tileCenters, info } = d;
-        ctx.clearRect(0, 0, W, H);
-        if (byTileId.size === 0) return;
+		byTileId: Map<number, Array<{ inf: number; can: number; color?: string }>>,
+	): void {
+		const d = this.loadedMapData;
+		if (!d) return;
+		const { armyOverlayDiv, tileCenters, info } = d;
+		const frag = document.createDocumentFragment();
+		const pts = info.points;
 
-        const FONT_PX = 14;
-        const TRIANGLE_SCALE = 2.2;
-        const CIRCLE_SCALE = TRIANGLE_SCALE * 1.27;
-        const circleFontSize = FONT_PX * CIRCLE_SCALE;
-        const triangleFontSize = FONT_PX * TRIANGLE_SCALE;
-        const circleNudge = -circleFontSize * 0.06;
-        const ARMY_OFFSET = 6;
-        const lineHeight = Math.max(circleFontSize, triangleFontSize) * 1.05;
+		for (const [tileId, badges] of byTileId) {
+			if (badges.length === 0) continue;
+			if (!Number.isInteger(tileId) || tileId < 0 || tileId >= info.colors.length) continue;
 
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
+			let cx: number | null = null, baseY: number | null = null;
+			if (pts && pts[tileId]) { cx = pts[tileId]!.x; baseY = pts[tileId]!.y; }
+			if (cx == null || baseY == null) {
+				const c = tileCenters[tileId];
+				if (!c || c.x < 0) continue;
+				cx = c.x; baseY = c.y;
+			}
 
-        const pts = info.points;
+			const container = document.createElement('div');
+			container.className = 'map-army-container';
+			container.style.setProperty('--mx', String(cx));
+			container.style.setProperty('--my', String(baseY + 6));
 
-        const drawOne = (
-            cx: number, cy: number,
-            inf: number, can: number,
-            fill: string,
-        ): void => {
-            const infStr = String(inf);
-            const canStr = String(can);
-            const slashStr = ' / ';
+			let any = false;
+			for (const b of badges) {
+				if (b.inf === 0 && b.can === 0) continue;
+				any = true;
+				const badge = document.createElement('div');
+				badge.className = 'map-army-badge';
 
-            ctx.font = `${circleFontSize}px sans-serif`;
-            const wCircle = ctx.measureText('●').width;
-            ctx.font = `${FONT_PX}px sans-serif`;
-            const wInf = ctx.measureText(infStr).width;
-            const wSlash = ctx.measureText(slashStr).width;
-            const wCan = ctx.measureText(canStr).width;
-            ctx.font = `${triangleFontSize}px sans-serif`;
-            const wTriangle = ctx.measureText('▲').width;
+				const inf = document.createElement('span');
+				inf.className = 'inf-icon';
+				inf.textContent = '●';
+				if (b.color) inf.style.color = b.color;
 
-            const totalW = wCircle + wInf + wSlash + wTriangle + wCan;
-            let x = cx - totalW / 2;
+				const infN = document.createElement('span');
+				infN.className = 'inf-text';
+				infN.textContent = String(b.inf);
 
-            ctx.font = `${circleFontSize}px sans-serif`;
-            ctx.fillStyle = fill;
-            ctx.fillText('●', x, cy + circleNudge);
-            x += wCircle;
+				const slash = document.createElement('span');
+				slash.className = 'slash';
+				slash.textContent = '/';
 
-            ctx.font = `${FONT_PX}px sans-serif`;
-            ctx.fillStyle = '#222';
-            ctx.fillText(infStr, x, cy);
-            x += wInf;
+				const can = document.createElement('span');
+				can.className = 'can-icon';
+				can.textContent = '▲';
+				if (b.color) can.style.color = b.color;
 
-            ctx.fillText(slashStr, x, cy);
-            x += wSlash;
+				const canN = document.createElement('span');
+				canN.className = 'can-text';
+				canN.textContent = String(b.can);
 
-            ctx.font = `${triangleFontSize}px sans-serif`;
-            ctx.fillStyle = fill;
-            ctx.fillText('▲', x, cy);
-            x += wTriangle;
-
-            ctx.font = `${FONT_PX}px sans-serif`;
-            ctx.fillStyle = '#222';
-            ctx.fillText(canStr, x, cy);
-        };
-
-        for (const [tileId, badges] of byTileId) {
-            if (badges.length === 0) continue;
-            if (!Number.isInteger(tileId) || tileId < 0 || tileId >= info.colors.length) continue;
-
-            let cx: number | null = null, baseY: number | null = null;
-            if (pts && pts[tileId]) { cx = pts[tileId]!.x; baseY = pts[tileId]!.y; }
-            if (cx == null || baseY == null) {
-                const c = tileCenters[tileId];
-                if (!c || c.x < 0) continue;
-                cx = c.x; baseY = c.y;
-            }
-
-            const centerY = baseY + ARMY_OFFSET;
-            const totalH = badges.length * lineHeight;
-            const startY = centerY - (totalH - lineHeight) / 2;
-
-            for (let i = 0; i < badges.length; i++) {
-                const b = badges[i]!;
-                if (b.inf === 0 && b.can === 0) continue;
-                drawOne(cx, startY + i * lineHeight, b.inf, b.can, b.color ?? '#222');
-            }
-        }
-    }
+				badge.append(inf, infN, slash, can, canN);
+				container.appendChild(badge);
+			}
+			if (!any) continue;
+			attachHoverRaise(container, armyOverlayDiv);
+			frag.appendChild(container);
+		}
+		armyOverlayDiv.replaceChildren(frag);
+		resetHoverLayer(armyOverlayDiv);
+	}
 	
 	/**
 	 * Экономические значения над провинциями (режим «Инвестиции»).
@@ -600,20 +588,10 @@ export class MapView {
 	setEconomies(byTileId: Map<number, { value: number; delta?: number }>): void {
 		const d = this.loadedMapData;
 		if (!d) return;
-		const { W, H, armyOverlayCtx: ctx, tileCenters, info } = d;
-		ctx.clearRect(0, 0, W, H);
-		if (byTileId.size === 0) return;
-
-		const FONT_PX = 14;
-		const DELTA_FONT_PX = 12;
-		const ARMY_OFFSET = 6;
-		const DELTA_GAP = 4;
-
-		ctx.textBaseline = 'middle';
-		ctx.lineWidth = Math.max(2, FONT_PX / 7);
-		ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
-
+		const { armyOverlayDiv, tileCenters, info } = d;
+		const frag = document.createDocumentFragment();
 		const pts = info.points;
+
 		for (const [tileId, { value, delta }] of byTileId) {
 			if (!Number.isInteger(tileId) || tileId < 0 || tileId >= info.colors.length) continue;
 			let cx: number | null = null, baseY: number | null = null;
@@ -623,37 +601,34 @@ export class MapView {
 				if (!c || c.x < 0) continue;
 				cx = c.x; baseY = c.y;
 			}
-			const cy = baseY + ARMY_OFFSET;
-			const valueText = String(value);
-			const deltaFmt = delta != null && delta > 0 ? MapView.formatDelta(delta) : null;
-			const deltaText = deltaFmt ? `+${deltaFmt}` : '';
 
-			ctx.font = `bold ${FONT_PX}px sans-serif`;
-			const wValue = ctx.measureText(valueText).width;
-			ctx.font = `bold ${DELTA_FONT_PX}px sans-serif`;
-			const wDelta = deltaText ? ctx.measureText(deltaText).width : 0;
-			const totalW = wValue + (deltaText ? DELTA_GAP + wDelta : 0);
-			let x = cx - totalW / 2;
+			const el = document.createElement('div');
+			el.className = 'map-economy-badge';
+			el.style.setProperty('--mx', String(cx));
+			el.style.setProperty('--my', String(baseY + 6));
 
-			ctx.textAlign = 'left';
-			ctx.font = `bold ${FONT_PX}px sans-serif`;
-			ctx.fillStyle = '#ffffff';
-			ctx.strokeText(valueText, x, cy);
-			ctx.fillText(valueText, x, cy);
-			x += wValue;
+			const v = document.createElement('span');
+			v.className = 'eco-value';
+			v.textContent = String(Math.round(value));
+			el.appendChild(v);
 
-			if (deltaText) {
-				x += DELTA_GAP;
-				ctx.font = `bold ${DELTA_FONT_PX}px sans-serif`;
-				ctx.fillStyle = '#4ade80';
-				ctx.strokeText(deltaText, x, cy);
-				ctx.fillText(deltaText, x, cy);
+			if (delta != null && delta > 0) {
+				const fmt = MapView.formatDelta(delta);
+				if (fmt) {
+					const dEl = document.createElement('span');
+					dEl.className = 'economy-delta';
+					dEl.textContent = `+${fmt}`;
+					el.appendChild(dEl);
+				}
 			}
+			attachHoverRaise(el, armyOverlayDiv);
+			frag.appendChild(el);
 		}
+		armyOverlayDiv.replaceChildren(frag);
+		resetHoverLayer(armyOverlayDiv);
 	}
 
-	/** «+50», «+5.2», «+0.05»; null, если прирост округляется до нуля. */
-	private static formatDelta(d: number): string | null {
+	static formatDelta(d: number): string | null {
 		let s: string;
 		if (d >= 10) s = String(Math.round(d));
 		else if (d >= 1) s = d.toFixed(1).replace(/\.0$/, '');
@@ -674,15 +649,42 @@ export class MapView {
         if (this.loadedMapData && this.loadedMapData.mapUrl) {
             URL.revokeObjectURL(this.loadedMapData.mapUrl);
         }
+		if (this._transformRaf) { cancelAnimationFrame(this._transformRaf); this._transformRaf = 0; }
+		this.mapTextLayer.remove();
+		if (this._resizeObs) { this._resizeObs.disconnect(); this._resizeObs = null; }
         this.loadedMapData = null;
     }
 
     // ==================== Вид (pan/zoom) ====================
 
-    applyTransform(): void {
-        this.mapDisplay.style.transform =
-            `translate(${this.view.translateX}px, ${this.view.translateY}px) scale(${this.view.scale})`;
-    }
+    /** Батчинг: сколько бы событий пришло за кадр, пишем стили один раз. */
+	applyTransform(): void {
+		if (this._transformRaf) return;
+		this._transformRaf = requestAnimationFrame(() => {
+			this._transformRaf = 0;
+			this.flushTransform();
+		});
+	}
+
+	private flushTransform(): void {
+		const { scale, translateX, translateY } = this.view;
+		this.mapDisplay.style.transform =
+			`translate(${translateX}px, ${translateY}px) scale(${scale})`;
+
+		const s = this.mapTextLayer.style;
+		s.setProperty('--px', `${scale}px`);
+		s.setProperty('--tx', `${translateX}px`);
+		s.setProperty('--ty', `${translateY}px`);
+		s.setProperty('--s', String(scale));
+
+		const d = this.loadedMapData;
+		if (d) {
+			setArrowCamera(
+				d.arrowOverlay, scale, translateX, translateY,
+				this.viewport.clientWidth, this.viewport.clientHeight,
+			);
+		}
+	}
 
     fitToScreen(): void {
         if (!this.loadedMapData) return;
@@ -693,6 +695,7 @@ export class MapView {
         this.view.translateX = (vw - W * this.view.scale) / 2;
         this.view.translateY = (vh - H * this.view.scale) / 2;
         this.applyTransform();
+		this.flushTransform();   // первый кадр сразу корректный, без ожидания rAF
     }
 
     zoomAt(cx: number, cy: number, factor: number): void {
@@ -764,9 +767,9 @@ export class MapView {
         if (!this.view.selectionMode) return;
         if (!this.loadedMapData) return;
 
-        const rect = this.mapDisplay.getBoundingClientRect();
-        const x = Math.floor((e.clientX - rect.left) / this.view.scale);
-        const y = Math.floor((e.clientY - rect.top)  / this.view.scale);
+        const rect = this.viewport.getBoundingClientRect();
+		const x = Math.floor((e.clientX - rect.left - this.view.translateX) / this.view.scale);
+		const y = Math.floor((e.clientY - rect.top  - this.view.translateY) / this.view.scale);
 
         const { W, H, voronojData32, provinceIndices, info, setSelection } = this.loadedMapData;
         if (x < 0 || y < 0 || x >= W || y >= H) return;

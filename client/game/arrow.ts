@@ -1,348 +1,599 @@
 // client/game/arrow.ts
+// Стрелки приказов: геометрия — SVG с viewBox-камерой, подписи численности —
+// DOM в текстовом слое. Ни то, ни другое не масштабируется CSS-трансформом,
+// поэтому и линии, и цифры чёткие на любом зуме.
 //
-// Отрисовка стрелок приказов поверх карты. Overlay создаётся один раз
-// на карту (см. MapView.loadFromBlob) и живёт внутри #map-display,
-// поэтому масштабируется вместе с картой.
+// Геометрия тела:
+//   Order 6 (перемещение), 8 (поддержка обороны), 5 (отступление) — ПРЯМОЕ тело;
+//   Order 7 (поддержка атаки) — КРИВАЯ через три точки:
+//     from → target_from → target_to, с узлом на target_from.
+//
+// Hover: стрелка (и её подпись) всплывают на передний план, остальные
+// приглушаются; после ухода курсора подъём держится ещё HOVER_LINGER мс.
 
-const ARROW_NS = 'http://www.w3.org/2000/svg';
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
-interface Part { text: string; color?: string; shape?: 'circle' | 'triangle'; }
+const HEAD_MOVE = { len: 27, wid: 21 };
+const HEAD_DEF = { len: 23, wid: 18 };
+const HEAD_SUP = { len: 19, wid: 17, gap: 12 };
+const HEAD_RET = { len: 16, wid: 13 };
 
-/** Создать SVG-элемент внутри `parent`, размером W×H в пикселях карты. */
-export function createArrowOverlay(
-    parent: HTMLElement, width: number, height: number,
-): SVGSVGElement {
-    const svg = document.createElementNS(ARROW_NS, 'svg') as SVGSVGElement;
-    svg.setAttribute('width', String(width));
-    svg.setAttribute('height', String(height));
-    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-    Object.assign(svg.style, {
-        position: 'absolute',
-        left: '0',
-        top: '0',
-        pointerEvents: 'none',
-        zIndex: '10',
-    });
-    parent.appendChild(svg);
+const LANE = 7;
+const LANE_STEP = 15;
+const LABEL_OFFSET = 26;
+const HOVER_LINGER = 420;
+
+function r2(n: number): number { return Math.round(n * 100) / 100; }
+
+// ==================== Hover-подъём HTML-подписей ====================
+
+interface LayerHot { el: HTMLElement | null; timer: number; }
+const layerHot = new WeakMap<HTMLElement, LayerHot>();
+
+function layerState(layer: HTMLElement): LayerHot {
+    let s = layerHot.get(layer);
+    if (!s) { s = { el: null, timer: 0 }; layerHot.set(layer, s); }
+    return s;
+}
+
+export function raiseWithin(layer: HTMLElement, el: HTMLElement): void {
+    const s = layerState(layer);
+    if (s.timer) { clearTimeout(s.timer); s.timer = 0; }
+    if (s.el && s.el !== el) s.el.classList.remove('is-hot');
+    s.el = el;
+    el.classList.add('is-hot');
+    layer.classList.add('has-hot');
+}
+
+export function resetHoverLayer(layer: HTMLElement): void {
+    const s = layerState(layer);
+    if (s.timer) { clearTimeout(s.timer); s.timer = 0; }
+    if (s.el) s.el.classList.remove('is-hot');
+    s.el = null;
+    layer.classList.remove('has-hot');
+}
+
+export function scheduleLower(layer: HTMLElement, linger = HOVER_LINGER): void {
+    const s = layerState(layer);
+    if (s.timer) clearTimeout(s.timer);
+    s.timer = window.setTimeout(() => {
+        s.timer = 0;
+        if (s.el) s.el.classList.remove('is-hot');
+        s.el = null;
+        layer.classList.remove('has-hot');
+    }, linger);
+}
+
+/** Навешивает hover-подъём на DOM-бейдж внутри слоя `layer`. */
+export function attachHoverRaise(el: HTMLElement, layer: HTMLElement, linger = HOVER_LINGER): void {
+    el.addEventListener('pointerenter', () => raiseWithin(layer, el));
+    el.addEventListener('pointerleave', () => scheduleLower(layer, linger));
+}
+
+// ==================== Состояние слоя стрелок ====================
+
+interface ArrowLayerState {
+    root: SVGGElement;
+    front: SVGGElement;
+    labels: HTMLDivElement | null;
+    edge: Map<string, number>;
+    hot: { g: SVGGElement; anchor: ChildNode | null } | null;
+    timer: number;
+}
+const arrowLayers = new WeakMap<SVGSVGElement, ArrowLayerState>();
+
+export function createArrowOverlay(mapDisplay: HTMLElement, W: number, H: number): SVGSVGElement {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.id = 'map-arrow-overlay';
+    svg.setAttribute('preserveAspectRatio', 'xMinYMin meet');
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    svg.style.position = 'absolute';
+    svg.style.top = '0';
+    svg.style.left = '0';
+    svg.style.pointerEvents = 'none';
+    svg.style.overflow = 'visible';
+
+    const host = mapDisplay.parentElement;
+    const textLayer = host ? host.querySelector<HTMLElement>('#map-text-layer') : null;
+
+    if (textLayer) {
+        svg.dataset.camera = '1';
+        svg.style.width = '100%';
+        svg.style.height = '100%';
+        textLayer.insertBefore(svg, textLayer.firstChild);
+    } else {
+        svg.setAttribute('width', String(W));
+        svg.setAttribute('height', String(H));
+        mapDisplay.appendChild(svg);
+    }
+
+    const root = document.createElementNS(SVG_NS, 'g');
+    root.setAttribute('class', 'arrow-lines');
+    const front = document.createElementNS(SVG_NS, 'g');
+    front.setAttribute('class', 'arrow-front');
+    svg.appendChild(root);
+    svg.appendChild(front);
+
+    arrowLayers.set(svg, { root, front, labels: null, edge: new Map(), hot: null, timer: 0 });
     return svg;
 }
 
-export function clearArrows(svg: SVGSVGElement): void {
-    while (svg.firstChild) svg.removeChild(svg.firstChild);
-}
-
-/* ---------- низкоуровневые хелперы ---------- */
-
-function lineWidth(totalLength: number): number {
-    return Math.max(totalLength / 28, 2.5);
-}
-
-function dashArray(width: number): string {
-    return `${width * 3} ${width * 3}`;
-}
-
-function appendLine(
-    svg: SVGElement,
-    fromX: number, fromY: number,
-    toX: number, toY: number,
-    width: number, color: string, dashed: boolean,
+export function setArrowCamera(
+    overlay: SVGSVGElement,
+    scale: number, tx: number, ty: number,
+    vw: number, vh: number,
 ): void {
-    const line = document.createElementNS(ARROW_NS, 'line') as SVGLineElement;
-    line.setAttribute('x1', String(fromX));
-    line.setAttribute('y1', String(fromY));
-    line.setAttribute('x2', String(toX));
-    line.setAttribute('y2', String(toY));
-    line.setAttribute('stroke', color);
-    line.setAttribute('stroke-width', String(width));
-    line.setAttribute('stroke-linecap', 'butt');
-    if (dashed) line.setAttribute('stroke-dasharray', dashArray(width));
-    svg.appendChild(line);
+    if (overlay.dataset.camera !== '1') return;
+    if (vw <= 0 || vh <= 0) return;
+    const s = Math.max(scale, 1e-6);
+    overlay.setAttribute(
+        'viewBox',
+        `${r2(-tx / s)} ${r2(-ty / s)} ${r2(vw / s)} ${r2(vh / s)}`,
+    );
 }
 
-function appendHead(
-    svg: SVGElement,
-    tipX: number, tipY: number,
-    dirX: number, dirY: number,
-    width: number, color: string,
-): void {
-    const nx = dirY, ny = -dirX;
-    const headLength = Math.max(width * 3.2, 10);
-    const headWidth = width * 2.8;
-    const baseX = tipX - dirX * headLength;
-    const baseY = tipY - dirY * headLength;
-    const head = document.createElementNS(ARROW_NS, 'polygon') as SVGPolygonElement;
-    head.setAttribute('points',
-        `${tipX},${tipY} ` +
-        `${baseX + nx * headWidth / 2},${baseY + ny * headWidth / 2} ` +
-        `${baseX - nx * headWidth / 2},${baseY - ny * headWidth / 2}`);
-    head.setAttribute('fill', color);
-    svg.appendChild(head);
-}
-
-function appendLabelAt(
-    svg: SVGSVGElement,
-    midX: number, midY: number,
-    normalX: number, normalY: number,
-    dirX: number, dirY: number,
-    value1: number, value2: number,
-    color: string, w: number,
-): void {
-    const hasFirst = value1 !== 0;
-    const hasSecond = value2 !== 0;
-    if (!hasFirst && !hasSecond) return;
-
-    const fontSize = 14;
-    const TRIANGLE_SCALE = 2.2;
-    const CIRCLE_SCALE = TRIANGLE_SCALE * 1.27;
-    const circleFontSize = fontSize * CIRCLE_SCALE;
-    const triangleFontSize = fontSize * TRIANGLE_SCALE;
-    const lineHeight = Math.max(circleFontSize, triangleFontSize) * 1.05;
-    const gap = 10;
-    const circleNudge = -circleFontSize * 0.06;
-
-    const singleParts: Part[] = [];
-    if (hasFirst) {
-        singleParts.push({ text: '●', color, shape: 'circle' });
-        singleParts.push({ text: ` ${value1}` });
+export function clearArrows(overlay: SVGSVGElement): void {
+    const st = arrowLayers.get(overlay);
+    if (!st) { overlay.replaceChildren(); return; }
+    if (st.timer) { clearTimeout(st.timer); st.timer = 0; }
+    st.hot = null;
+    st.root.replaceChildren();
+    st.front.replaceChildren();
+    st.edge.clear();
+    overlay.classList.remove('has-hot');
+    if (st.labels) {
+        st.labels.replaceChildren();
+        resetHoverLayer(st.labels);
     }
-    if (hasFirst && hasSecond) singleParts.push({ text: ' / ' });
-    if (hasSecond) {
-        singleParts.push({ text: '▲', color, shape: 'triangle' });
-        singleParts.push({ text: ` ${value2}` });
+}
+
+function ensureLabels(overlay: SVGSVGElement, st: ArrowLayerState): HTMLDivElement | null {
+    if (st.labels && st.labels.isConnected) return st.labels;
+    const viewport = overlay.closest('#viewport');
+    const layer = viewport ? viewport.querySelector<HTMLElement>('#map-text-layer') : null;
+    const parent = layer ?? overlay.parentElement;
+    if (!(parent instanceof HTMLElement)) return null;
+    const host = document.createElement('div');
+    host.className = 'map-arrow-labels';
+    parent.appendChild(host);
+    st.labels = host;
+    return host;
+}
+
+function restoreArrow(st: ArrowLayerState): void {
+    if (!st.hot) return;
+    const { g, anchor } = st.hot;
+    g.classList.remove('is-hot');
+    if (anchor && anchor.parentNode === st.root) st.root.insertBefore(g, anchor);
+    else st.root.appendChild(g);
+}
+
+function raiseArrow(
+    overlay: SVGSVGElement, st: ArrowLayerState,
+    g: SVGGElement, label: HTMLElement | null,
+): void {
+    if (st.timer) { clearTimeout(st.timer); st.timer = 0; }
+    if (st.hot && st.hot.g !== g) { restoreArrow(st); st.hot = null; }
+    if (!st.hot) {
+        st.hot = { g, anchor: g.nextSibling };
+        st.front.appendChild(g);
     }
+    g.classList.add('is-hot');
+    overlay.classList.add('has-hot');
+    if (label && st.labels) raiseWithin(st.labels, label);
+}
 
-    const singleLineText = singleParts.map(p => p.text).join('');
-    const estSingleWidth = singleLineText.length * fontSize * 0.55;
-    const mostlyHorizontal = Math.abs(dirX) > 0.8;
-    const useTwoLines = !mostlyHorizontal && estSingleWidth > 90 && hasFirst && hasSecond;
+function scheduleArrowLower(overlay: SVGSVGElement, st: ArrowLayerState): void {
+    if (st.timer) clearTimeout(st.timer);
+    st.timer = window.setTimeout(() => {
+        st.timer = 0;
+        restoreArrow(st);
+        st.hot = null;
+        overlay.classList.remove('has-hot');
+        if (st.labels) resetHoverLayer(st.labels);
+    }, HOVER_LINGER);
+}
 
-    const lines: Part[][] = useTwoLines
-        ? [
-            [{ text: '●', color, shape: 'circle' }, { text: ` ${value1} /` }],
-            [{ text: '▲', color, shape: 'triangle' }, { text: ` ${value2}` }],
-          ]
-        : [singleParts];
+// ==================== Геометрия ====================
 
-    const text = document.createElementNS(ARROW_NS, 'text') as SVGTextElement;
-    text.setAttribute('text-anchor', 'middle');
-    text.setAttribute('dominant-baseline', 'central');
-    text.setAttribute('font-family', 'sans-serif');
-    text.setAttribute('font-size', String(fontSize));
-    text.setAttribute('fill', '#222');
+interface Leg {
+    path: string;
+    hit: string;
+    tipX: number; tipY: number;
+    ux: number; uy: number;
+    labelX: number; labelY: number;
+    node: { x: number; y: number } | null;
+}
 
-    const renderAt = (atX: number, atY: number) => {
-        while (text.firstChild) text.removeChild(text.firstChild);
-        const n = lines.length;
-        lines.forEach((parts, i) => {
-            const tspan = document.createElementNS(ARROW_NS, 'tspan') as SVGTSpanElement;
-            tspan.setAttribute('x', String(atX));
-            tspan.setAttribute('y', String(atY + (i - (n - 1) / 2) * lineHeight));
-            let pendingDy = 0;
-            for (const p of parts) {
-                const sub = document.createElementNS(ARROW_NS, 'tspan') as SVGTSpanElement;
-                sub.textContent = p.text;
-                if (p.color) sub.setAttribute('fill', p.color);
-                if (p.shape === 'circle') {
-                    sub.setAttribute('font-size', String(circleFontSize));
-                    sub.setAttribute('dominant-baseline', 'central');
-                    sub.setAttribute('dy', String(circleNudge));
-                    pendingDy = -circleNudge;
-                } else if (p.shape === 'triangle') {
-                    sub.setAttribute('font-size', String(triangleFontSize));
-                    sub.setAttribute('dominant-baseline', 'central');
-                    if (pendingDy) { sub.setAttribute('dy', String(pendingDy)); pendingDy = 0; }
-                } else if (pendingDy) {
-                    sub.setAttribute('dy', String(pendingDy));
-                    pendingDy = 0;
-                }
-                tspan.appendChild(sub);
-            }
-            text.appendChild(tspan);
-        });
+function cubicAt(
+    x0: number, y0: number, x1: number, y1: number,
+    x2: number, y2: number, x3: number, y3: number, t: number,
+): { x: number; y: number } {
+    const u = 1 - t;
+    const a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
+    return { x: a * x0 + b * x1 + c * x2 + d * x3, y: a * y0 + b * y1 + c * y2 + d * y3 };
+}
+
+function cubicTan(
+    x0: number, y0: number, x1: number, y1: number,
+    x2: number, y2: number, x3: number, y3: number, t: number,
+): { x: number; y: number } {
+    const u = 1 - t;
+    return {
+        x: 3 * u * u * (x1 - x0) + 6 * u * t * (x2 - x1) + 3 * t * t * (x3 - x2),
+        y: 3 * u * u * (y1 - y0) + 6 * u * t * (y2 - y1) + 3 * t * t * (y3 - y2),
     };
-
-    renderAt(midX, midY);
-    svg.appendChild(text);
-    const bbox = text.getBBox();
-    const W = bbox.width, H = bbox.height;
-    const offset = w / 2 + gap + Math.abs(normalX) * W / 2 + Math.abs(normalY) * H / 2;
-    renderAt(midX + normalX * offset, midY + normalY * offset);
 }
 
-function appendLabel(
-    svg: SVGSVGElement,
-    afx: number, afy: number,
-    atx: number, aty: number,
-    value1: number, value2: number,
-    color: string, w: number,
-    flipNormal: boolean = false,
-): void {
-    const ax = atx - afx, ay = aty - afy;
-    const aLen = Math.hypot(ax, ay);
-    if (aLen < 1e-6) return;
-    const ux = ax / aLen, uy = ay / aLen;
-    let nx = uy, ny = -ux;
-    if (flipNormal) { nx = -nx; ny = -ny; }
-    appendLabelAt(svg, (afx + atx) / 2, (afy + aty) / 2, nx, ny, ux, uy, value1, value2, color, w);
+/** Прямое тело со сдвигом в свою полосу; остриё смотрит на центр цели. */
+function buildStraightLeg(
+    ax: number, ay: number, bx: number, by: number,
+    lane: number, trimA: number, trimB: number, endInset: number,
+): Leg | null {
+    const dx = bx - ax, dy = by - ay;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-6) return null;
+    const ux = dx / len, uy = dy / len;
+    const nx = -uy, ny = ux;
+    const ox = nx * lane, oy = ny * lane;
+
+    const tA = Math.min(trimA, len * 0.30);
+    const tB = Math.min(trimB, len * 0.30);
+    const sx = ax + ux * tA + ox, sy = ay + uy * tA + oy;
+    const tipX = bx - ux * tB + ox, tipY = by - uy * tB + oy;
+
+    const room = Math.max(0, len - tA - tB);
+    const inset = Math.min(endInset, Math.max(0, room - 2));
+    const ex = tipX - ux * inset, ey = tipY - uy * inset;
+
+    const side = lane >= 0 ? 1 : -1;
+    const midX = (sx + ex) / 2, midY = (sy + ey) / 2;
+    const path = `M ${r2(sx)} ${r2(sy)} L ${r2(ex)} ${r2(ey)}`;
+
+    return {
+        path,
+        hit: `${path} L ${r2(tipX)} ${r2(tipY)}`,
+        tipX, tipY, ux, uy,
+        labelX: midX + nx * side * LABEL_OFFSET,
+        labelY: midY + ny * side * LABEL_OFFSET,
+        node: null,
+    };
 }
 
-/* ---------- публичные методы ---------- */
+/**
+ * Кривая через три точки: from → target_from → target_to.
+ * Catmull-Rom по [S, B, E] с фантомами 2S−B и 2E−B: стартует в сторону B,
+ * проходит точно через B и приходит в остриё строго вдоль B→C.
+ * При from === target_from вырождается в прямую from → target_to.
+ */
+function buildSupportLeg(
+    ax: number, ay: number, bx: number, by: number, cx: number, cy: number,
+    lane: number,
+): Leg | null {
+    const abLen = Math.hypot(bx - ax, by - ay);
+    const same = abLen < 0.5;
+    const lastDx = same ? cx - ax : cx - bx;
+    const lastDy = same ? cy - ay : cy - by;
+    const lastLen = Math.hypot(lastDx, lastDy);
+    if (lastLen < 1e-6) return null;
 
-export function drawArrow(
-    svg: SVGSVGElement,
-    fromX: number, fromY: number,
-    toX: number, toY: number,
-    value1: number = 0,
-    value2: number = 0,
-    color: string = '#e11d48',
-    trim: number = 0.1,
-): void {
-    const dx = toX - fromX, dy = toY - fromY;
-    const length = Math.hypot(dx, dy);
-    if (length < 1e-6) return;
-    const ux = dx / length, uy = dy / length;
+    const ux = lastDx / lastLen, uy = lastDy / lastLen;
+    const nx = -uy, ny = ux;
+    const ox = nx * lane, oy = ny * lane;
 
-    const t = Math.max(0, Math.min(0.49, trim));
-    const sX = fromX + ux * length * t;
-    const sY = fromY + uy * length * t;
-    const eX = toX - ux * length * t;
-    const eY = toY - uy * length * t;
-    const drawn = length * (1 - 2 * t);
-    if (drawn < 1e-6) return;
+    const tB = Math.min(26, lastLen * 0.30);
+    const tipX = cx - ux * tB + ox, tipY = cy - uy * tB + oy;
+    const inset = Math.min(HEAD_SUP.gap + 2, Math.max(0, lastLen - tB - 2));
+    const ex = tipX - ux * inset, ey = tipY - uy * inset;
 
-    const width = lineWidth(length);
-    const headLength = Math.max(width * 3.2, 10);
-    const bodyEndX = eX - ux * headLength;
-    const bodyEndY = eY - uy * headLength;
-
-    appendLine(svg, sX, sY, bodyEndX, bodyEndY, width, color, false);
-    appendHead(svg, eX, eY, ux, uy, width, color);
-    appendLabel(svg, fromX, fromY, toX, toY, value1, value2, color, width);
-}
-
-export function drawSupportDefense(
-    svg: SVGSVGElement,
-    fromX: number, fromY: number,
-    toX: number, toY: number,
-    value1: number = 0,
-    value2: number = 0,
-    color: string = '#e11d48',
-    trim: number = 0.1,
-): void {
-    const dx = toX - fromX, dy = toY - fromY;
-    const length = Math.hypot(dx, dy);
-    if (length < 1e-6) return;
-    const ux = dx / length, uy = dy / length;
-
-    const t = Math.max(0, Math.min(0.49, trim));
-    const sX = fromX + ux * length * t;
-    const sY = fromY + uy * length * t;
-    const eX = toX - ux * length * t;
-    const eY = toY - uy * length * t;
-    if (Math.hypot(eX - sX, eY - sY) < 1e-6) return;
-
-    const width = lineWidth(length);
-    appendLine(svg, sX, sY, eX, eY, width, color, true);
-    appendLabel(svg, fromX, fromY, toX, toY, value1, value2, color, width);
-}
-
-export function drawSupportAttack(
-    svg: SVGSVGElement,
-    ax: number, ay: number,
-    bx: number, by: number,
-    cx: number, cy: number,
-    value1: number = 0,
-    value2: number = 0,
-    color: string = '#e11d48',
-    bend: number = 0,
-    pull: number = 0.6,
-    endT: number = 0.9,
-): void {
-    const dxBC = cx - bx, dyBC = cy - by;
-    const lenBC = Math.hypot(dxBC, dyBC);
-    if (lenBC < 1e-6) return;
-    const uxBC = dxBC / lenBC, uyBC = dyBC / lenBC;
-    const pxBC = -uyBC, pyBC = uxBC;
-
-    const sideA = pxBC * (ax - bx) + pyBC * (ay - by);
-    const sideSign = sideA >= 0 ? 1 : -1;
-    const perpOff = lenBC * bend * sideSign;
-
-    const p0x = ax, p0y = ay;
-    const p1x = ax + pull * (bx - ax) + pxBC * perpOff;
-    const p1y = ay + pull * (by - ay) + pyBC * perpOff;
-    const p2x = cx + pull * (bx - cx) + pxBC * perpOff;
-    const p2y = cy + pull * (by - cy) + pyBC * perpOff;
-    const p3x = cx, p3y = cy;
-
-    const w = lineWidth(Math.hypot(cx - ax, cy - ay));
-
-    const t = Math.max(0, Math.min(1, endT));
-    const q1x = p0x + t * (p1x - p0x), q1y = p0y + t * (p1y - p0y);
-    const q2x = p1x + t * (p2x - p1x), q2y = p1y + t * (p2y - p1y);
-    const q3x = p2x + t * (p3x - p2x), q3y = p2y + t * (p3y - p2y);
-    const r0x = q1x + t * (q2x - q1x), r0y = q1y + t * (q2y - q1y);
-    const r1x = q2x + t * (q3x - q2x), r1y = q2y + t * (q3y - q2y);
-    const sx = r0x + t * (r1x - r0x), sy = r0y + t * (r1y - r0y);
-
-    const path = document.createElementNS(ARROW_NS, 'path') as SVGPathElement;
-    path.setAttribute('d',
-        `M ${p0x} ${p0y} C ${q1x} ${q1y}, ${r0x} ${r0y}, ${sx} ${sy}`);
-    path.setAttribute('fill', 'none');
-    path.setAttribute('stroke', color);
-    path.setAttribute('stroke-width', String(w));
-    path.setAttribute('stroke-dasharray', dashArray(w));
-    path.setAttribute('stroke-linecap', 'butt');
-    svg.appendChild(path);
-
-    if (Math.hypot(cx - ax, cy - ay) < 1e-6) return;
-
-    const mX = (p0x + 3 * p1x + 3 * p2x + p3x) / 8;
-    const mY = (p0y + 3 * p1y + 3 * p2y + p3y) / 8;
-    const tX = 0.75 * (p1x - p0x) + 1.5 * (p2x - p1x) + 0.75 * (p3x - p2x);
-    const tY = 0.75 * (p1y - p0y) + 1.5 * (p2y - p1y) + 0.75 * (p3y - p2y);
-    const tLen = Math.hypot(tX, tY);
-    if (tLen < 1e-6) return;
-    const dirX = tX / tLen, dirY = tY / tLen;
-
-    let normalX = dirY, normalY = -dirX;
-    if (normalX * (bx - mX) + normalY * (by - mY) > 0) {
-        normalX = -normalX; normalY = -normalY;
+    if (same) {
+        const acLen = Math.hypot(cx - ax, cy - ay);
+        if (acLen < 1e-6) return null;
+        const sx0 = (cx - ax) / acLen, sy0 = (cy - ay) / acLen;
+        const tA = Math.min(20, acLen * 0.30);
+        const sx = ax + sx0 * tA + ox, sy = ay + sy0 * tA + oy;
+        const path = `M ${r2(sx)} ${r2(sy)} L ${r2(ex)} ${r2(ey)}`;
+        return {
+            path,
+            hit: `${path} L ${r2(tipX)} ${r2(tipY)}`,
+            tipX, tipY, ux: sx0, uy: sy0,
+            labelX: (sx + ex) / 2 - sy0 * LABEL_OFFSET,
+            labelY: (sy + ey) / 2 + sx0 * LABEL_OFFSET,
+            node: null,
+        };
     }
 
-    appendLabelAt(svg, mX, mY, normalX, normalY, dirX, dirY, value1, value2, color, w);
+    const tA = Math.min(20, abLen * 0.30);
+    const sx = ax + (bx - ax) / abLen * tA + ox;
+    const sy = ay + (by - ay) / abLen * tA + oy;
+    const mx = bx + ox, my = by + oy;
+
+    const c1x = sx + (mx - sx) / 3, c1y = sy + (my - sy) / 3;
+    const c2x = mx - (ex - sx) / 6, c2y = my - (ey - sy) / 6;
+    const c3x = mx + (ex - sx) / 6, c3y = my + (ey - sy) / 6;
+    const c4x = ex - (ex - mx) / 3, c4y = ey - (ey - my) / 3;
+
+    const path =
+        `M ${r2(sx)} ${r2(sy)} ` +
+        `C ${r2(c1x)} ${r2(c1y)} ${r2(c2x)} ${r2(c2y)} ${r2(mx)} ${r2(my)} ` +
+        `C ${r2(c3x)} ${r2(c3y)} ${r2(c4x)} ${r2(c4y)} ${r2(ex)} ${r2(ey)}`;
+
+    const p = cubicAt(sx, sy, c1x, c1y, c2x, c2y, mx, my, 0.5);
+    const t = cubicTan(sx, sy, c1x, c1y, c2x, c2y, mx, my, 0.5);
+    const tl = Math.hypot(t.x, t.y) || 1;
+    let lnx = -t.y / tl, lny = t.x / tl;
+    if (lnx * (cx - p.x) + lny * (cy - p.y) > 0) { lnx = -lnx; lny = -lny; }
+
+    return {
+        path,
+        hit: `${path} L ${r2(tipX)} ${r2(tipY)}`,
+        tipX, tipY, ux, uy,
+        labelX: p.x + lnx * LABEL_OFFSET,
+        labelY: p.y + lny * LABEL_OFFSET,
+        node: { x: mx, y: my },
+    };
 }
-/**
- * Пунктирная стрелка отступления (Order 5). Тоньше обычных стрелок,
- * заметно обрезана с обоих концов и полупрозрачна — на карте должно
- * читаться как «служебная разметка», а не как боевой приказ.
- */
-export function drawRetreat(
-    svg: SVGSVGElement,
-    fromX: number, fromY: number,
-    toX: number, toY: number,
-    color: string = '#e11d48',
-    trim: number = 0.2,
+
+function group(st: ArrowLayerState, cls: string): SVGGElement {
+    const g = document.createElementNS(SVG_NS, 'g');
+    g.setAttribute('class', `arrow ${cls}`);
+    st.root.appendChild(g);
+    return g;
+}
+
+function addPath(g: SVGGElement, d: string, color: string, dash?: string): void {
+    const casing = document.createElementNS(SVG_NS, 'path');
+    casing.setAttribute('class', 'arrow-case');
+    casing.setAttribute('d', d);
+    const line = document.createElementNS(SVG_NS, 'path');
+    line.setAttribute('class', 'arrow-line');
+    line.setAttribute('d', d);
+    line.setAttribute('stroke', color);
+    if (dash) {
+        casing.setAttribute('stroke-dasharray', dash);
+        line.setAttribute('stroke-dasharray', dash);
+    }
+    g.appendChild(casing);
+    g.appendChild(line);
+}
+
+function addDart(g: SVGGElement, leg: Leg, color: string, len: number, wid: number): void {
+    const { tipX: x, tipY: y, ux, uy } = leg;
+    const nx = -uy, ny = ux;
+    const bx = x - ux * len, by = y - uy * len;
+    const p = document.createElementNS(SVG_NS, 'polygon');
+    p.setAttribute('class', 'arrow-head');
+    p.setAttribute('fill', color);
+    p.setAttribute('points', [
+        `${r2(x)},${r2(y)}`,
+        `${r2(bx + nx * wid / 2)},${r2(by + ny * wid / 2)}`,
+        `${r2(x - ux * len * 0.60)},${r2(y - uy * len * 0.60)}`,
+        `${r2(bx - nx * wid / 2)},${r2(by - ny * wid / 2)}`,
+    ].join(' '));
+    g.appendChild(p);
+}
+
+function addChevronAt(
+    g: SVGGElement, leg: Leg, color: string,
+    back: number, len: number, wid: number,
 ): void {
-    const dx = toX - fromX, dy = toY - fromY;
-    const length = Math.hypot(dx, dy);
-    if (length < 1e-6) return;
-    const ux = dx / length, uy = dy / length;
+    const { tipX, tipY, ux, uy } = leg;
+    const nx = -uy, ny = ux;
+    const x = tipX - ux * back, y = tipY - uy * back;
+    const d = `M ${r2(x - ux * len + nx * wid / 2)} ${r2(y - uy * len + ny * wid / 2)} `
+            + `L ${r2(x)} ${r2(y)} `
+            + `L ${r2(x - ux * len - nx * wid / 2)} ${r2(y - uy * len - ny * wid / 2)}`;
+    const casing = document.createElementNS(SVG_NS, 'path');
+    casing.setAttribute('class', 'arrow-case');
+    casing.setAttribute('d', d);
+    const line = document.createElementNS(SVG_NS, 'path');
+    line.setAttribute('class', 'arrow-line');
+    line.setAttribute('d', d);
+    line.setAttribute('stroke', color);
+    g.appendChild(casing);
+    g.appendChild(line);
+}
 
-    const t = Math.max(0, Math.min(0.49, trim));
-    const sX = fromX + ux * length * t;
-    const sY = fromY + uy * length * t;
-    const eX = toX - ux * length * t;
-    const eY = toY - uy * length * t;
+function addBar(g: SVGGElement, leg: Leg, color: string, back: number, half: number): void {
+    const { tipX, tipY, ux, uy } = leg;
+    const nx = -uy, ny = ux;
+    const bx = tipX - ux * back, by = tipY - uy * back;
+    const d = `M ${r2(bx + nx * half)} ${r2(by + ny * half)} L ${r2(bx - nx * half)} ${r2(by - ny * half)}`;
+    const casing = document.createElementNS(SVG_NS, 'path');
+    casing.setAttribute('class', 'arrow-case');
+    casing.setAttribute('d', d);
+    const line = document.createElementNS(SVG_NS, 'path');
+    line.setAttribute('class', 'arrow-line');
+    line.setAttribute('d', d);
+    line.setAttribute('stroke', color);
+    g.appendChild(casing);
+    g.appendChild(line);
+}
 
-    const width = Math.max(lineWidth(length) * 0.55, 2);
-    const headLength = Math.max(width * 3.2, 9);
-    const bodyEndX = eX - ux * headLength;
-    const bodyEndY = eY - uy * headLength;
+/** Узел на target_from — «кому оказывается поддержка». */
+function addNode(g: SVGGElement, leg: Leg, color: string): void {
+    if (!leg.node) return;
+    const c = document.createElementNS(SVG_NS, 'circle');
+    c.setAttribute('class', 'arrow-node');
+    c.setAttribute('cx', String(r2(leg.node.x)));
+    c.setAttribute('cy', String(r2(leg.node.y)));
+    c.setAttribute('r', '6');
+    c.setAttribute('fill', color);
+    g.appendChild(c);
+}
 
-    const g = document.createElementNS(ARROW_NS, 'g') as SVGGElement;
-    g.setAttribute('opacity', '0.45');
-    appendLine(g, sX, sY, bodyEndX, bodyEndY, width, color, true);
-    appendHead(g, eX, eY, ux, uy, width, color);
-    svg.appendChild(g);
+function laneFor(
+    st: ArrowLayerState,
+    ax: number, ay: number, bx: number, by: number,
+    sign: 1 | -1 = 1,
+): number {
+    const k1 = `${Math.round(ax)},${Math.round(ay)}`;
+    const k2 = `${Math.round(bx)},${Math.round(by)}`;
+    const key = k1 < k2 ? `${k1}|${k2}` : `${k2}|${k1}`;
+    const n = st.edge.get(key) ?? 0;
+    st.edge.set(key, n + 1);
+    return sign * (LANE + n * LANE_STEP);
+}
+
+/** Первая поддержка идёт точно через три точки; повторы разводятся полосами. */
+function supportLaneFor(
+    st: ArrowLayerState,
+    ax: number, ay: number, bx: number, by: number, cx: number, cy: number,
+): number {
+    const key = `${Math.round(ax)},${Math.round(ay)}|${Math.round(bx)},${Math.round(by)}|${Math.round(cx)},${Math.round(cy)}`;
+    const n = st.edge.get(key) ?? 0;
+    st.edge.set(key, n + 1);
+    return n * LANE_STEP;
+}
+
+// ==================== Подписи численности ====================
+
+function addCountLabel(
+    overlay: SVGSVGElement, st: ArrowLayerState,
+    x: number, y: number,
+    inf: number, can: number,
+    color: string,
+    kind: 'move' | 'sup' | 'def',
+): HTMLDivElement | null {
+    if (inf <= 0 && can <= 0) return null;
+    const host = ensureLabels(overlay, st);
+    if (!host) return null;
+
+    const el = document.createElement('div');
+    el.className = `map-arrow-badge is-${kind}`;
+    el.style.setProperty('--mx', String(r2(x)));
+    el.style.setProperty('--my', String(r2(y)));
+    el.style.setProperty('--own', color);
+
+    const both = inf > 0 && can > 0;
+    if (inf > 0) {
+        const i = document.createElement('span');
+        i.className = 'inf-icon';
+        i.textContent = '●';
+        const n = document.createElement('span');
+        n.className = 'num';
+        n.textContent = String(inf);
+        el.append(i, n);
+    }
+    if (both) {
+        const s = document.createElement('span');
+        s.className = 'slash';
+        s.textContent = '/';
+        el.appendChild(s);
+    }
+    if (can > 0) {
+        const c = document.createElement('span');
+        c.className = 'can-icon';
+        c.textContent = '▲';
+        const n = document.createElement('span');
+        n.className = 'num';
+        n.textContent = String(can);
+        el.append(c, n);
+    }
+    host.appendChild(el);
+    return el;
+}
+
+/** Прозрачная толстая обводка для наведения + подписка на hover-подъём. */
+function finalize(
+    overlay: SVGSVGElement, st: ArrowLayerState,
+    g: SVGGElement, leg: Leg, label: HTMLDivElement | null,
+): void {
+    const hit = document.createElementNS(SVG_NS, 'path');
+    hit.setAttribute('class', 'arrow-hit');
+    hit.setAttribute('d', leg.hit);
+    g.appendChild(hit);
+    hit.addEventListener('pointerenter', () => raiseArrow(overlay, st, g, label));
+    hit.addEventListener('pointerleave', () => scheduleArrowLower(overlay, st));
+    if (label) {
+        label.addEventListener('pointerenter', () => raiseArrow(overlay, st, g, label));
+        label.addEventListener('pointerleave', () => scheduleArrowLower(overlay, st));
+    }
+}
+
+// ==================== Публичные стрелки ====================
+
+/** Order 6 — перемещение: прямая сплошная линия + крупный дротик. */
+export function drawArrow(
+    overlay: SVGSVGElement,
+    ax: number, ay: number, bx: number, by: number,
+    inf: number, can: number, color: string,
+): void {
+    const st = arrowLayers.get(overlay);
+    if (!st) return;
+    const g = group(st, 'a-move');
+    const leg = buildStraightLeg(
+        ax, ay, bx, by, laneFor(st, ax, ay, bx, by),
+        20, 24, HEAD_MOVE.len * 0.56,
+    );
+    if (!leg) { g.remove(); return; }
+    addPath(g, leg.path, color);
+    addDart(g, leg, color, HEAD_MOVE.len, HEAD_MOVE.wid);
+    const label = addCountLabel(overlay, st, leg.labelX, leg.labelY, inf, can, color, 'move');
+    finalize(overlay, st, g, leg, label);
+}
+
+/**
+ * Order 7 — поддержка атаки: КРИВАЯ через from → target_from → target_to,
+ * штрих-пунктир, узел на target_from и двойной шеврон у цели.
+ */
+export function drawSupportAttack(
+    overlay: SVGSVGElement,
+    ax: number, ay: number, bx: number, by: number, cx: number, cy: number,
+    inf: number, can: number, color: string,
+): void {
+    const st = arrowLayers.get(overlay);
+    if (!st) return;
+    const g = group(st, 'a-sup');
+    const leg = buildSupportLeg(
+        ax, ay, bx, by, cx, cy,
+        supportLaneFor(st, ax, ay, bx, by, cx, cy),
+    );
+    if (!leg) { g.remove(); return; }
+    addPath(g, leg.path, color, '15 6 3 6');
+    addNode(g, leg, color);
+    addChevronAt(g, leg, color, HEAD_SUP.gap, HEAD_SUP.len, HEAD_SUP.wid);
+    addChevronAt(g, leg, color, 0, HEAD_SUP.len, HEAD_SUP.wid);
+    const label = addCountLabel(overlay, st, leg.labelX, leg.labelY, inf, can, color, 'sup');
+    finalize(overlay, st, g, leg, label);
+}
+
+/** Order 8 — поддержка обороны: прямая пунктирная линия + дротик + планка. */
+export function drawSupportDefense(
+    overlay: SVGSVGElement,
+    ax: number, ay: number, bx: number, by: number,
+    inf: number, can: number, color: string,
+): void {
+    const st = arrowLayers.get(overlay);
+    if (!st) return;
+    const g = group(st, 'a-def');
+    const leg = buildStraightLeg(
+        ax, ay, bx, by, laneFor(st, ax, ay, bx, by),
+        20, 26, HEAD_DEF.len * 0.56,
+    );
+    if (!leg) { g.remove(); return; }
+    addPath(g, leg.path, color, '11 7');
+    addBar(g, leg, color, HEAD_DEF.len + 7, 11);
+    addDart(g, leg, color, HEAD_DEF.len, HEAD_DEF.wid);
+    const label = addCountLabel(overlay, st, leg.labelX, leg.labelY, inf, can, color, 'def');
+    finalize(overlay, st, g, leg, label);
+}
+
+/** Order 5 — точка отступления: прямая редким пунктиром, шеврон, без цифр. */
+export function drawRetreat(
+    overlay: SVGSVGElement,
+    ax: number, ay: number, bx: number, by: number,
+    color: string,
+): void {
+    const st = arrowLayers.get(overlay);
+    if (!st) return;
+    const g = group(st, 'a-ret');
+    const leg = buildStraightLeg(
+        ax, ay, bx, by, laneFor(st, ax, ay, bx, by, -1),
+        16, 20, 3,
+    );
+    if (!leg) { g.remove(); return; }
+    addPath(g, leg.path, color, '2 8');
+    addChevronAt(g, leg, color, 0, HEAD_RET.len, HEAD_RET.wid);
+    finalize(overlay, st, g, leg, null);
 }
