@@ -30,6 +30,7 @@ import {
     drawSupportAttack,
     drawSupportDefense,
 } from './arrow';
+import { initOrderTooltips, tipKeyForOrderType } from './tooltips';
 
 const urlParams = new URLSearchParams(location.search);
 const IS_TUTORIAL = urlParams.get('tutorial') === '1';
@@ -137,6 +138,10 @@ const orderBuyCancelEl= requireEl<HTMLButtonElement>('order-buy-cancel');
 const mapView = new MapView(viewport);
 mapView.onStatus(text => { mapStatus.textContent = text; });
 mapView.setSelectionMode('tile');
+if (!/\(B\)/i.test(orderBuyBtn.textContent ?? '')) {
+    orderBuyBtn.textContent = `${(orderBuyBtn.textContent ?? '').trim()} (B)`;
+}
+initOrderTooltips();
 
 // ==================== Состояние ====================
 let myUsername: string | null = null;
@@ -757,6 +762,8 @@ function renderOrders(): void {
     } else {
         pendingOrders.forEach((o, i) => {
             const li = document.createElement('li');
+			const tipKey = tipKeyForOrderType(o.type);
+            if (tipKey) li.dataset.tip = tipKey;
             const span = document.createElement('span');
             span.textContent = describeOrder(o);
             li.appendChild(span);
@@ -1224,6 +1231,8 @@ window.addEventListener('keydown', (e) => {
         case 'KeyG': e.preventDefault(); setMode('gift'); break;
         case 'KeyR': e.preventDefault(); setMode('retreat'); break;
         case 'KeyN': e.preventDefault(); setMode('rename'); break;
+		case 'KeyB': e.preventDefault(); openOrderBuyModal(); break;
+
     }
 });
 

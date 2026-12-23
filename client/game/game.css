@@ -862,3 +862,208 @@
     -webkit-text-stroke-width: max(0.8px, calc(1.6 * var(--px, 1px)));
     -webkit-text-stroke-color: #05070a;
 }
+
+/* ============ Подсказки приказов ============ */
+#sidebar {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(120, 160, 240, 0.45) rgba(255, 255, 255, 0.05);
+}
+#sidebar::-webkit-scrollbar { width: 10px; }
+#sidebar::-webkit-scrollbar-track {
+    background: rgba(255, 255, 255, 0.04);
+    border-radius: 8px;
+}
+#sidebar::-webkit-scrollbar-thumb {
+    background: linear-gradient(180deg, rgba(120, 160, 240, 0.6), rgba(80, 120, 200, 0.45));
+    border: 2px solid transparent;
+    background-clip: padding-box;
+    border-radius: 8px;
+}
+#sidebar::-webkit-scrollbar-thumb:hover {
+    background: linear-gradient(180deg, rgba(150, 190, 255, 0.8), rgba(100, 145, 230, 0.65));
+    background-clip: padding-box;
+}
+
+#order-tooltip {
+    --tip-accent: #38bdf8;
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 90;
+    width: 344px;
+    max-width: min(92vw, 344px);
+    max-height: calc(100vh - 24px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    box-sizing: border-box;
+    padding: 14px 16px 15px 18px;
+    border-radius: 14px;
+    border: 1px solid color-mix(in oklab, var(--tip-accent) 34%, rgba(255, 255, 255, 0.1));
+    background:
+        linear-gradient(180deg, color-mix(in oklab, var(--tip-accent) 13%, transparent), transparent 44%),
+        linear-gradient(158deg, #161d28 0%, #0c1118 58%, #090d13 100%);
+    box-shadow:
+        0 24px 60px -18px rgba(0, 0, 0, 0.85),
+        0 6px 18px rgba(0, 0, 0, 0.45),
+        inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    backdrop-filter: blur(12px) saturate(1.25);
+    color: #b9c5d4;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 12.8px;
+    line-height: 1.5;
+    text-align: left;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translate3d(var(--tip-x, 0px), var(--tip-y, 0px), 0) scale(0.97);
+    transform-origin: var(--tip-origin, left center);
+    transition: opacity 0.14s ease, transform 0.16s cubic-bezier(0.2, 0.9, 0.25, 1), visibility 0s linear 0.16s;
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklab, var(--tip-accent) 55%, transparent) rgba(255, 255, 255, 0.05);
+}
+
+#order-tooltip.is-open {
+    opacity: 1;
+    visibility: visible;
+    transform: translate3d(var(--tip-x, 0px), var(--tip-y, 0px), 0) scale(1);
+    transition: opacity 0.14s ease, transform 0.18s cubic-bezier(0.2, 0.9, 0.25, 1), visibility 0s;
+}
+
+#order-tooltip::-webkit-scrollbar { width: 8px; }
+#order-tooltip::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.04); border-radius: 8px; }
+#order-tooltip::-webkit-scrollbar-thumb {
+    background: color-mix(in oklab, var(--tip-accent) 55%, transparent);
+    border: 2px solid transparent;
+    background-clip: padding-box;
+    border-radius: 8px;
+}
+
+#order-tooltip .tip-rail {
+    position: absolute;
+    left: 0;
+    top: 12px;
+    bottom: 12px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: linear-gradient(180deg, var(--tip-accent), color-mix(in oklab, var(--tip-accent) 15%, transparent));
+}
+
+#order-tooltip .tip-head {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+}
+
+#order-tooltip .tip-icon {
+    display: grid;
+    place-items: center;
+    width: 27px;
+    height: 27px;
+    flex: none;
+    border-radius: 8px;
+    color: var(--tip-accent);
+    background: color-mix(in oklab, var(--tip-accent) 16%, transparent);
+    border: 1px solid color-mix(in oklab, var(--tip-accent) 34%, transparent);
+}
+
+#order-tooltip .tip-icon svg { width: 16px; height: 16px; display: block; }
+
+#order-tooltip .tip-title {
+    font-size: 14.5px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    color: #eef4fb;
+}
+
+#order-tooltip .tip-key {
+    margin-left: auto;
+    flex: none;
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    font-weight: 700;
+    color: #d5deea;
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-bottom-width: 2px;
+}
+#order-tooltip .tip-key[hidden] { display: none; }
+
+#order-tooltip .tip-lead {
+    margin: 10px 0 0;
+    color: #c6d2e0;
+}
+
+#order-tooltip .tip-list {
+    margin: 9px 0 0;
+    padding: 0;
+    list-style: none;
+    display: grid;
+    gap: 7px;
+}
+
+#order-tooltip .tip-list li {
+    position: relative;
+    padding-left: 16px;
+    color: #a9b7c8;
+}
+
+#order-tooltip .tip-list li::before {
+    content: "";
+    position: absolute;
+    left: 3px;
+    top: 0.55em;
+    width: 5px;
+    height: 5px;
+    transform: rotate(45deg);
+    background: var(--tip-accent);
+    opacity: 0.85;
+}
+
+#order-tooltip .tip-note {
+    margin-top: 11px;
+    padding: 8px 10px;
+    border-left: 2px solid var(--tip-accent);
+    border-radius: 0 8px 8px 0;
+    background: color-mix(in oklab, var(--tip-accent) 12%, transparent);
+    color: #d7e0ec;
+}
+#order-tooltip .tip-note[hidden] { display: none; }
+#order-tooltip .tip-note em {
+    font-style: normal;
+    font-weight: 700;
+    color: var(--tip-accent);
+}
+
+#order-tooltip strong { color: #f2f7fd; font-weight: 700; }
+#order-tooltip em { color: #dbe4f0; }
+#order-tooltip code {
+    padding: 1px 5px;
+    border-radius: 5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.92em;
+    color: var(--tip-accent);
+    background: color-mix(in oklab, var(--tip-accent) 14%, transparent);
+}
+
+/* Связь «кнопка ↔ подсказка»: активный приказ подсвечивается своим цветом. */
+#orders-buttons button.tip-anchor {
+    border-color: color-mix(in oklab, var(--tip-accent) 72%, transparent);
+    box-shadow:
+        0 0 0 1px color-mix(in oklab, var(--tip-accent) 45%, transparent),
+        0 0 16px -4px var(--tip-accent);
+}
+
+#orders-list li.tip-anchor {
+    border-radius: 4px;
+    background: color-mix(in oklab, var(--tip-accent) 14%, transparent);
+    box-shadow: inset 2px 0 0 var(--tip-accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #order-tooltip,
+    #order-tooltip.is-open {
+        transition: none;
+    }
+}
