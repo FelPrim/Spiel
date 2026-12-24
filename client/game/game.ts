@@ -119,6 +119,8 @@ const renameInputEl   = requireEl<HTMLInputElement>('rename-input');
 const renameOkEl      = requireEl<HTMLButtonElement>('rename-ok');
 const renameCancelEl  = requireEl<HTMLButtonElement>('rename-cancel');
 
+const countryColorEl = requireEl<HTMLInputElement>('country-color');
+
 const turnViewBar     = requireEl<HTMLDivElement>('turn-view-bar');
 const forwardBtn      = requireEl<HTMLButtonElement>('forward-btn');
 const backBtn         = requireEl<HTMLButtonElement>('back-btn');
@@ -135,12 +137,12 @@ const orderBuyCostEl  = requireEl<HTMLDivElement>('order-buy-cost');
 const orderBuyOkEl    = requireEl<HTMLButtonElement>('order-buy-ok');
 const orderBuyCancelEl= requireEl<HTMLButtonElement>('order-buy-cancel');
 
+
+
 const mapView = new MapView(viewport);
 mapView.onStatus(text => { mapStatus.textContent = text; });
 mapView.setSelectionMode('tile');
-if (!/\(B\)/i.test(orderBuyBtn.textContent ?? '')) {
-    orderBuyBtn.textContent = `${(orderBuyBtn.textContent ?? '').trim()} (B)`;
-}
+
 initOrderTooltips();
 
 // ==================== Состояние ====================
@@ -213,7 +215,8 @@ const HL_CANDIDATE = '#ffffff';   // «сюда можно кликнуть сл
 
 /** Имена провинций: tileId → name. Обновляется по SSE `renames`. */
 let tileNames = new Map<number, string>();
-
+/** Переопределения цветов стран: countryIdx → 0xRRGGBB. Обновляется по SSE `countryColors`. */
+let countryColors = new Map<number, number>();
 /** Накопленные приказы из SSE `ordersBatch`. Хост применяет их в resolveTurn. */
 let accumulatedOrders: SerializedOrder[] = [];
 
@@ -302,12 +305,13 @@ function renderOwners(state: GameState | null): void {
 	const info = mapView.loadedMapData?.info;
 	if (!info) return;
 	const list: Array<{ tileId: number; color?: number }> = [];
-	for (const c of state.countries) {
-		if (c.capital == null) continue;
-		const capitalColor = info.colors[c.capital.id];
-		for (const t of c.tiles) {
-			list.push({ tileId: t.id, color: capitalColor });
-		}
+	for (let ci = 0; ci < state.countries.length; ci++) {
+	  const c = state.countries[ci];
+	  if (!c || c.capital == null) continue;
+	  const color = countryColors.get(ci) ?? info.colors[c.capital.id];
+	  for (const t of c.tiles) {
+		list.push({ tileId: t.id, color });
+	  }
 	}
 	mapView.setCountries(list);
 }
@@ -329,13 +333,17 @@ function renderArmies(state: GameState | null): void {
     const byTileId = new Map<number, Array<{ inf: number; can: number; color?: string }>>();
 
     const colorOf = (
-        owner: { capital: Tile | null } | null | undefined,
-    ): string | undefined => {
-        if (!owner || !owner.capital || !info) return undefined;
-        const col = info.colors[owner.capital.id];
-        if (col == null) return undefined;
-        return '#' + (col >>> 0).toString(16).padStart(6, '0');
-    };
+	  owner: { id: number; capital: Tile | null } | null | undefined,
+	): string | undefined => {
+	  if (!owner) return undefined;
+	  let col: number | undefined = countryColors.get(owner.id);
+	  if (col == null) {
+		if (!owner.capital || !info) return undefined;
+		col = info.colors[owner.capital.id];
+	  }
+	  if (col == null) return undefined;
+	  return '#' + (col >>> 0).toString(16).padStart(6, '0');
+	};
 
     // ── Превью покупок в live-режиме ──
     // pending Order 4 ещё не применён. Если своя столица — прибавляем
@@ -418,6 +426,10 @@ function renderLabels(): void {
 
 function ownerColor(ownerIdx: number | undefined): string {
     if (ownerIdx == null) return '#e11d48';
+    const override = countryColors.get(ownerIdx);
+    if (override != null) {
+      return '#' + (override >>> 0).toString(16).padStart(6, '0');
+    }
     const info = mapView.loadedMapData?.info;
     if (!info || !currentState) return '#e11d48';
     const c = currentState.countries[ownerIdx];
@@ -669,6 +681,14 @@ function renderCountryInfo(): void {
     countryTreasEl.textContent = `Казна: ${treasury}/${income} ₵`;
     countryNameEl.textContent = `Страна #${c.id}`;
     countryTilesEl.textContent = `Провинций: ${c.tiles.length}`;
+	
+	// Синхронизируем пикер цвета (не трогаем, пока он открыт пользователем).
+	const mapInfo = mapView.loadedMapData?.info;
+	let myColor: number | undefined = countryColors.get(yourCountryIdx);
+	if (myColor == null && c.capital && mapInfo) myColor = mapInfo.colors[c.capital.id];
+	if (myColor != null && document.activeElement !== countryColorEl) {
+	  countryColorEl.value = '#' + (myColor >>> 0).toString(16).padStart(6, '0');
+	}
 }
 
 function renderParticipants(): void {
@@ -1873,6 +1893,7 @@ function openRenameModal(tileId: number): void {
     renameInputEl.select();
 }
 
+
 function closeRenameModal(): void {
     renameTileId = null;
     renameModal.hidden = true;
@@ -1906,6 +1927,32 @@ renameOkEl.addEventListener('click', async () => {
     } catch (err) {
         mapStatus.textContent = 'Ошибка сети: ' + (err instanceof Error ? err.message : String(err));
     }
+});
+
+countryColorEl.addEventListener('change', async () => {
+  const hex = countryColorEl.value;
+  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return;
+  if (IS_TUTORIAL) {
+    if (yourCountryIdx != null) {
+      countryColors.set(yourCountryIdx, parseInt(hex.slice(1), 16));
+      renderAll();
+    }
+    return;
+  }
+  try {
+    const r = await fetch(`/lobby/${encodeURIComponent(CODE!)}/color`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ color: hex }),
+    });
+    if (!r.ok) {
+      let msg = `Ошибка ${r.status}`;
+      try { const j = await r.json() as { error?: string }; if (j.error) msg = j.error; } catch { /* */ }
+      mapStatus.textContent = msg;
+    }
+  } catch (err) {
+    mapStatus.textContent = 'Ошибка сети: ' + (err instanceof Error ? err.message : String(err));
+  }
 });
 
 renameCancelEl.addEventListener('click', closeRenameModal);
@@ -3168,7 +3215,10 @@ async function bootstrap(): Promise<void> {
                 tileNames = new Map(data.renames);
                 renderLabels();
                 break;
-
+			case 'countryColors':
+				countryColors = new Map(data.colors);
+				renderAll();
+				break;
             default: {
                 const _exhaustive: never = data;
                 console.warn('Неизвестное SSE-событие:', _exhaustive);

@@ -1067,3 +1067,23 @@
         transition: none;
     }
 }
+
+
+
+
+.country-color-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 13px;
+}
+#country-color {
+  width: 44px;
+  height: 26px;
+  padding: 1px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 4px;
+  cursor: pointer;
+}

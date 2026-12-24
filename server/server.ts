@@ -101,6 +101,7 @@ export interface Lobby {
   historyOrders: SerializedOrder[][];
   movementStates: (SerializedGameState | null)[];
   renames: Map<number, string>;
+  countryColors: Map<number, number>;
   currentTurn: number;
   ordersByUser: Map<string, SerializedOrder[]>;
   ready: Set<string>;
@@ -164,6 +165,7 @@ function makeLobby(code: string): Lobby {
     historyOrders: [],
     movementStates: [],
     renames: new Map(),
+	countryColors: new Map(),
     currentTurn: 0,
     ordersByUser: new Map(),
     ready: new Set(),
@@ -250,6 +252,10 @@ function broadcastLobby(lobby: Lobby): void {
   sendEvent(lobby, {
     type: 'renames',
     renames: Array.from(lobby.renames),
+  });
+  sendEvent(lobby, {
+    type: 'countryColors',
+    colors: Array.from(lobby.countryColors),
   });
 }
 
@@ -466,7 +472,12 @@ async function requireAuth(req: Request): Promise<SessionData | null> {
 // ======================= Роутер =======================
 
 async function handleRequest(req: Request): Promise<Response> {
-  const url = new URL(req.url);
+  let url: URL;
+  try {
+    url = new URL(req.url);
+  } catch {
+    return new Response("Bad Request", { status: 400 });
+  }
   const { pathname } = url;
   const method = req.method;
 
@@ -476,7 +487,7 @@ async function handleRequest(req: Request): Promise<Response> {
     pathname === "/me" ||
     pathname === "/logout" ||
     pathname === "/lobby" ||
-    /^\/lobby\/[A-Za-z0-9]+\/(join|events|map|start|state|orders|country|whoami|afk|rename|history)$/.test(pathname);
+	/^\/lobby\/[A-Za-z0-9]+\/(join|events|map|start|state|orders|country|whoami|afk|rename|history|color)$/.test(pathname);
 
   if (!isApi) {
     if (pathname === "/video.webm") {
@@ -784,6 +795,7 @@ async function handleRequest(req: Request): Promise<Response> {
     lobby.historyOrders = [[]];
     lobby.movementStates = [null];
     lobby.renames = new Map();
+	lobby.countryColors = new Map();
     lobby.currentTurn = 0;
     lobby.ordersByUser.clear();
     lobby.ready.clear();
@@ -991,6 +1003,45 @@ async function handleRequest(req: Request): Promise<Response> {
     else lobby.renames.set(tileId, name);
     broadcastLobby(lobby);
     return json({ success: true });
+  }
+
+  // ---------- POST /lobby/:code/color — цвет страны ----------
+  const colorMatch = pathname.match(/^\/lobby\/([A-Za-z0-9]+)\/color$/);
+  if (method === "POST" && colorMatch) {
+    const session = await requireAuth(req);
+    if (!session) return json({ error: "Не авторизован" }, 401);
+  
+    const code = colorMatch[1]!.toUpperCase();
+    const lobby = lobbies.get(code);
+    if (!lobby) return json({ error: "Лобби не найдено" }, 404);
+  
+    const username = session.user.username;
+    if (!isLobbyMember(lobby, username)) {
+      return json({ error: "Вы не участник этого лобби" }, 403);
+    }
+    if (!lobby.started) return json({ error: "Игра ещё не началась" }, 409);
+    if (lobby.gameOver) return json({ error: "Игра завершена" }, 409);
+  
+    let ownerIdx: number | null = null;
+    for (const [idx, u] of lobby.playersByCountryIdx) {
+      if (u === username) { ownerIdx = idx; break; }
+    }
+    if (ownerIdx === null) return json({ error: "У вас нет страны" }, 403);
+  
+    const body = (await parseBody(req)) as { color?: unknown };
+    const raw = body.color;
+    let color: number | null = null;
+    if (typeof raw === "number" && Number.isInteger(raw) && raw >= 0 && raw <= 0xffffff) {
+      color = raw;
+    } else if (typeof raw === "string") {
+      const m = /^#?([0-9a-fA-F]{6})$/.exec(raw.trim());
+      if (m) color = parseInt(m[1]!, 16);
+    }
+    if (color === null) return json({ error: "Некорректный цвет" }, 400);
+  
+    lobby.countryColors.set(ownerIdx, color);
+    broadcastLobby(lobby);
+    return json({ success: true, color });
   }
 
   // ---------- POST /lobby/:code/orders ----------
@@ -1224,11 +1275,20 @@ function startServers(): void {
       try {
         return await handleRequest(req);
       } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg === "Invalid URL") {
+          // сканерный мусор — молча 400, в лог не пишем
+          return new Response("Bad Request", { status: 400 });
+        }
         console.error("Request error:", err);
         return new Response("Internal Server Error", { status: 500 });
       }
     },
     error(err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === "Invalid URL") {
+        return new Response("Bad Request", { status: 400 });
+      }
       console.error("Server error:", err);
       return new Response("Internal Server Error", { status: 500 });
     },
@@ -1241,13 +1301,39 @@ function startServers(): void {
     port: HTTP_PORT,
     hostname: HOST,
     fetch(req) {
-      const url = new URL(req.url);
       const host = (req.headers.get("host") || "").replace(/:\d+$/, "");
-      const location = `https://${host}:${PORT}${url.pathname}${url.search}`;
+      // Если Host нет или он мусорный — 400, и всё, без исключений
+      if (!host || !/^[A-Za-z0-9.-]+$/.test(host)) {
+        return new Response("Bad Request", { status: 400 });
+      }
+    
+      // req.url может быть "/", "51.222.140.50:443", "http://%s/..." и т.п.
+      // Пытаемся разобрать; если не вышло — просто редиректим на "/"
+      let pathname = "/";
+      let search = "";
+      try {
+        const u = new URL(req.url);
+        pathname = u.pathname || "/";
+        search = u.search || "";
+      } catch {
+        const s = req.url || "/";
+        const q = s.indexOf("?");
+        if (q >= 0) {
+          pathname = s.slice(0, q) || "/";
+          search = s.slice(q);
+        } else {
+          pathname = s.startsWith("/") ? s : "/";
+        }
+      }
+    
       return new Response(null, {
         status: 301,
-        headers: { Location: location },
+        headers: { Location: `https://${host}:${PORT}${pathname}${search}` },
       });
+    },
+    // На всякий случай — если что-то всё же вылетит, не логируем
+    error() {
+      return new Response("Bad Request", { status: 400 });
     },
   });
 

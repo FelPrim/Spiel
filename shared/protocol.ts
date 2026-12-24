@@ -15,7 +15,8 @@ export type SseEvent =
         orders: SerializedOrder[] }
     | { type: 'hostChanged'; host: string | null }
     | { type: 'historyInfo'; length: number }
-    | { type: 'renames'; renames: Array<[number, string]> };
+    | { type: 'renames'; renames: Array<[number, string]> }
+	| { type: 'countryColors'; colors: Array<[number, number]> };
 
 export interface OrdersRequest {
     orders: SerializedOrder[];

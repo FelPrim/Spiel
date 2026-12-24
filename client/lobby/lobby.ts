@@ -281,6 +281,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 case 'hostChanged':
                 case 'historyInfo':
                 case 'renames':
+				case 'countryColors':
                     // Лобби на игровые события пока не реагирует.
                     break;
 
