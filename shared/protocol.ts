@@ -16,7 +16,9 @@ export type SseEvent =
     | { type: 'hostChanged'; host: string | null }
     | { type: 'historyInfo'; length: number }
     | { type: 'renames'; renames: Array<[number, string]> }
-	| { type: 'countryColors'; colors: Array<[number, number]> };
+	| { type: 'countryColors'; colors: Array<[number, number]> }
+	| { type: 'endVoteState'; you: boolean; pending: boolean }
+	| { type: 'gameEnded'; turn: number; standings: StandingEntry[] };
 
 export interface OrdersRequest {
     orders: SerializedOrder[];
@@ -37,4 +39,18 @@ export interface HistoryEntry {
 
 export interface HistoryResponse {
     entries: HistoryEntry[];
+}
+export interface StandingEntry {
+	countryIdx: number;
+	username: string | null;
+	economy: number;
+	tiles: number;
+	treasury: number;
+	rank: number;
+}
+
+export interface StandingsResponse {
+	gameOver: boolean;
+	turn: number;
+	standings: StandingEntry[];
 }

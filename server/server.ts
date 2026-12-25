@@ -14,6 +14,7 @@ import type {
   HistoryEntry,
   HistoryResponse,
   WhoamiResponse,
+  StandingEntry, StandingsResponse
 } from "../shared/protocol";
 import type {
   SerializedGameState,
@@ -111,6 +112,8 @@ export interface Lobby {
   countriesByUser: Map<string, number>;
   playersByCountryIdx: Map<number, string>;
   afk: Set<string>;
+  	endVotes: Set<string>;
+	endPending: boolean;
 }
 
 // Request body shapes. All fields are `unknown` because the wire format
@@ -174,6 +177,8 @@ function makeLobby(code: string): Lobby {
     countriesByUser: new Map(),
     playersByCountryIdx: new Map(),
     afk: new Set(),
+			endVotes: new Set(),
+		endPending: false,
   };
 }
 
@@ -265,6 +270,76 @@ function broadcastCountries(lobby: Lobby): void {
     countries: Array.from(lobby.countriesByUser),
   });
 }
+
+// ======================= Завершение по соглашению =======================
+/** Экономика страны = сумма экономик её провинций. */
+export function computeStandings(lobby: Lobby): StandingEntry[] {
+	const latest = lobby.history[lobby.history.length - 1];
+	if (!latest) return [];
+	const rows: StandingEntry[] = latest.countries.map(c => {
+		let eco = 0;
+		for (const tid of c.tiles) eco += latest.tiles[tid]?.economy ?? 0;
+		return {
+			countryIdx: c.id,
+			username: lobby.playersByCountryIdx.get(c.id) ?? null,
+			economy: Math.round(eco * 1000) / 1000,
+			tiles: c.tiles.length,
+			treasury: c.treasury,
+			rank: 0,
+		};
+	});
+	rows.sort((a, b) =>
+		b.economy - a.economy || b.tiles - a.tiles || a.countryIdx - b.countryIdx);
+	let prev: number | null = null;
+	let rank = 0;
+	for (let i = 0; i < rows.length; i++) {
+		const r = rows[i]!;
+		if (prev === null || Math.abs(r.economy - prev) > 1e-9) {
+			rank = i + 1;
+			prev = r.economy;
+		}
+		r.rank = rank;
+	}
+	return rows;
+}
+
+/** Явный голос ИЛИ авто-голос: АФК, нет SSE, ноль провинций. */
+function hasEffectiveEndVote(lobby: Lobby, username: string, countryIdx: number): boolean {
+	if (lobby.endVotes.has(username)) return true;
+	if (lobby.afk.has(username)) return true;
+	if (!lobby.participants.has(username)) return true;
+	const latest = lobby.history[lobby.history.length - 1];
+	const c = latest?.countries[countryIdx];
+	if (c && c.tiles.length === 0) return true;
+	return false;
+}
+
+function allAgreed(lobby: Lobby): boolean {
+	if (lobby.playersByCountryIdx.size === 0) return false;
+	if (!lobby.history.length) return false;
+	for (const [idx, u] of lobby.playersByCountryIdx) {
+		if (!hasEffectiveEndVote(lobby, u, idx)) return false;
+	}
+	return true;
+}
+
+function refreshEndVote(lobby: Lobby): void {
+	if (!lobby.started || lobby.gameOver) return;
+	if (!lobby.history.length) return;
+	let all = lobby.playersByCountryIdx.size > 0;
+	for (const [idx, u] of lobby.playersByCountryIdx) {
+		if (!hasEffectiveEndVote(lobby, u, idx)) { all = false; break; }
+	}
+	lobby.endPending = all;
+	sendPersonalized(lobby, (username): SseEvent => {
+		let own = false;
+		for (const [idx, u] of lobby.playersByCountryIdx) {
+			if (u === username) { own = hasEffectiveEndVote(lobby, u, idx); break; }
+		}
+		return { type: 'endVoteState', you: own, pending: all };
+	});
+}
+
 
 /** Центральная проверка «все готовы». AFK-игроки не блокируют. */
 export function checkAllReady(lobby: Lobby): void {
@@ -487,7 +562,7 @@ async function handleRequest(req: Request): Promise<Response> {
     pathname === "/me" ||
     pathname === "/logout" ||
     pathname === "/lobby" ||
-	/^\/lobby\/[A-Za-z0-9]+\/(join|events|map|start|state|orders|country|whoami|afk|rename|history|color)$/.test(pathname);
+	/^\/lobby\/[A-Za-z0-9]+\/(join|events|map|start|state|orders|country|whoami|afk|rename|history|color|endvote|standings)$/.test(pathname);
 
   if (!isApi) {
     if (pathname === "/video.webm") {
@@ -796,6 +871,8 @@ async function handleRequest(req: Request): Promise<Response> {
     lobby.movementStates = [null];
     lobby.renames = new Map();
 	lobby.countryColors = new Map();
+	lobby.endVotes.clear();
+	lobby.endPending = false;
     lobby.currentTurn = 0;
     lobby.ordersByUser.clear();
     lobby.ready.clear();
@@ -913,7 +990,33 @@ async function handleRequest(req: Request): Promise<Response> {
     lobby.ordersByUser.clear();
     lobby.ready.clear();
     lobby.resolving = false;
-    if (body.gameOver === true) lobby.gameOver = true;
+    		// Итог подводится только ПОСЛЕ разрешения хода: пересчитываем
+		// согласие на новом состоянии (могли измениться владельцы тайлов).
+		lobby.endPending = allAgreed(lobby);
+		if (body.gameOver === true || lobby.endPending) lobby.gameOver = true;
+
+		sendEvent(lobby, {
+			type: 'turnResult',
+			turn: lobby.currentTurn,
+			movementState,
+			state,
+			orders,
+		});
+
+		if (lobby.gameOver) {
+			sendEvent(lobby, {
+				type: 'gameEnded',
+				turn: lobby.currentTurn,
+				standings: computeStandings(lobby),
+			});
+		} else {
+			sendEvent(lobby, {
+				type: 'turnStarted',
+				turn: lobby.currentTurn + 1,
+			});
+			refreshEndVote(lobby);
+		}
+		return json({ success: true, turn: lobby.currentTurn });
 
     sendEvent(lobby, {
       type: 'turnResult',
@@ -1044,6 +1147,64 @@ async function handleRequest(req: Request): Promise<Response> {
     return json({ success: true, color });
   }
 
+
+	// ---------- POST /lobby/:code/endvote — голос за завершение ----------
+	const endVoteMatch = pathname.match(/^\/lobby\/([A-Za-z0-9]+)\/endvote$/);
+	if (method === "POST" && endVoteMatch) {
+		const session = await requireAuth(req);
+		if (!session) return json({ error: "Не авторизован" }, 401);
+		const code = endVoteMatch[1]!.toUpperCase();
+		const lobby = lobbies.get(code);
+		if (!lobby) return json({ error: "Лобби не найдено" }, 404);
+		const username = session.user.username;
+		if (!isLobbyMember(lobby, username)) {
+			return json({ error: "Вы не участник этого лобби" }, 403);
+		}
+		if (!lobby.started) return json({ error: "Игра ещё не началась" }, 409);
+		if (lobby.gameOver) return json({ error: "Игра завершена" }, 409);
+
+		let ownerIdx: number | null = null;
+		for (const [idx, u] of lobby.playersByCountryIdx) {
+			if (u === username) { ownerIdx = idx; break; }
+		}
+		if (ownerIdx === null) return json({ error: "У вас нет страны" }, 403);
+
+		const body = (await parseBody(req)) as { vote?: unknown };
+		const want = body.vote === true;
+		if (!want) {
+			const latest = lobby.history[lobby.history.length - 1];
+			const c = latest?.countries[ownerIdx];
+			const forced = lobby.afk.has(username) || (c != null && c.tiles.length === 0);
+			if (forced) return json({ error: "Автоматический голос нельзя снять" }, 409);
+		}
+		if (want) lobby.endVotes.add(username);
+		else lobby.endVotes.delete(username);
+
+		refreshEndVote(lobby);
+		return json({ success: true, vote: want, pending: lobby.endPending });
+	}
+
+	// ---------- GET /lobby/:code/standings — итог для переподключившихся ----------
+	const standingsMatch = pathname.match(/^\/lobby\/([A-Za-z0-9]+)\/standings$/);
+	if (method === "GET" && standingsMatch) {
+		const session = await requireAuth(req);
+		if (!session) return json({ error: "Не авторизован" }, 401);
+		const code = standingsMatch[1]!.toUpperCase();
+		const lobby = lobbies.get(code);
+		if (!lobby) return json({ error: "Лобби не найдено" }, 404);
+		if (!isLobbyMember(lobby, session.user.username)) {
+			return json({ error: "Вы не участник этого лобби" }, 403);
+		}
+		const response: StandingsResponse = {
+			gameOver: lobby.gameOver,
+			turn: lobby.currentTurn,
+			standings: computeStandings(lobby),
+		};
+		return json(response);
+	}
+
+
+
   // ---------- POST /lobby/:code/orders ----------
   const ordersMatch = pathname.match(/^\/lobby\/([A-Za-z0-9]+)\/orders$/);
   if (method === "POST" && ordersMatch) {
@@ -1121,8 +1282,10 @@ async function handleRequest(req: Request): Promise<Response> {
 
     broadcastLobby(lobby);
     checkAllReady(lobby);
-
-    return json({ success: true, afk: wantAfk });
+	
+	refreshEndVote(lobby);
+    
+	return json({ success: true, afk: wantAfk });
   }
 
   // ---------- GET /lobby/:code/whoami ----------
@@ -1192,6 +1355,17 @@ async function handleRequest(req: Request): Promise<Response> {
         broadcastLobby(lobby);
         checkAllReady(lobby);
 
+		refreshEndVote(lobby);
+		if (lobby.gameOver) {
+			try {
+				controller.enqueue(sseFormat({
+					type: 'gameEnded',
+					turn: lobby.currentTurn,
+					standings: computeStandings(lobby),
+				}));
+			} catch { /* клиент отвалился */ }
+		}
+
         heartbeat = setInterval(() => {
           try {
             controller.enqueue(": ping\n\n");
@@ -1226,6 +1400,7 @@ async function handleRequest(req: Request): Promise<Response> {
         }
 
         if (lobby.participants.size === 0) {
+		  lobby.endPending = allAgreed(lobby);
           // Игра началась — не убиваем лобби сразу, даём TTL на переподключение.
           if (lobby.started && !lobby.gameOver) {
             if (!lobby.reaper) {
@@ -1244,6 +1419,7 @@ async function handleRequest(req: Request): Promise<Response> {
 
         broadcastLobby(lobby);
         checkAllReady(lobby);
+		refreshEndVote(lobby);
       },
     });
 

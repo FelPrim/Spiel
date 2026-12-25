@@ -262,5 +262,34 @@
 "editor.removeNeighbour": "Remove neighbour link",
 "editor.done": "Done",
 "editor.exportMinPoints": "At least 2 points are required to build a Voronoi diagram.",
-"editor.exportNoImage": "The source image was not found."
+"editor.exportNoImage": "The source image was not found.",
+
+
+"end.button": "Agree to finish",
+"end.buttonOn": "Vote to finish ✓",
+"end.forced": "Your vote is counted automatically.",
+"end.hint": "Hover to see the economy table.",
+"end.peek": "Economy table",
+"end.pending": "Everyone agreed. The game ends once this turn is resolved.",
+"end.secret": "Other players' votes are hidden.",
+"end.goalTitle": "The goal of Spiel",
+"end.goal": "Hold as large an economy as possible relative to other players. A country's economy is the sum of the economies of the provinces it controls.",
+"end.whenTitle": "When to press",
+"end.when": "If you are happy with your country's place in the table below. The vote persists until you withdraw it. AFK players, disconnected players and countries with no provinces count as agreed automatically. Results are tallied after the current turn is resolved.",
+"end.tableTitle": "Country",
+"end.rank": "Rank",
+"end.economy": "Economy",
+"end.provinces": "Prov.",
+"end.finalTitle": "Game over",
+"end.finalSub": "Economy standings at turn {turn}",
+"end.you": "you",
+"end.exit": "Exit to main menu",
+"srv.endForced": "An automatic vote cannot be withdrawn",
+"srv.badColor": "Invalid color",
+
+"end.reviewTurns": "View the last turn",
+"end.backToResults": "Game results",
+"game.readyOver": "Game over"
+
+
 }

@@ -285,6 +285,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 case 'historyInfo':
                 case 'renames':
 				case 'countryColors':
+				case 'endVoteState':
+				case 'gameEnded':
                     // Лобби на игровые события пока не реагирует.
                     break;
 

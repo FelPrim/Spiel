@@ -32,6 +32,8 @@ import {
 } from './arrow';
 import { initOrderTooltips, tipKeyForOrderType } from './tooltips';
 import { t, initClientI18n, onLangChange, localizeServerMessage } from '../../shared/i18n/i18n';
+import { initEndGame, renderEndGame, endGameIsOver, showGameOver, type StandingRow } from './endgame';
+import type { StandingEntry, StandingsResponse } from '../../shared/protocol';
 
 const urlParams = new URLSearchParams(location.search);
 const IS_TUTORIAL = urlParams.get('tutorial') === '1';
@@ -147,7 +149,15 @@ mapView.setSelectionMode('tile');
 initOrderTooltips();
 initClientI18n();
 onLangChange(() => renderAll());
-
+initEndGame({
+	exitHref: '../index.html',
+	onVote: (next) => { void sendEndVote(next); },
+	onReviewTurns: () => {
+		const steps = viewSteps();
+		if (currentStepPos(steps) > 0) navigateBy(-1);
+		else renderAll();
+	},
+});
 // ==================== Состояние ====================
 let myUsername: string | null = null;
 let youAreHost = false;
@@ -164,6 +174,12 @@ let paintedEconomyView = false;
 
 let pendingOrders: Order[] = [];
 let myReady = false;
+
+let endYou = false;
+let endPending = false;
+
+let gameIsOver = false;
+let tutorialEndVote = false;
 
 type OrderMode =
     | 'move'
@@ -217,6 +233,8 @@ const HL_CANDIDATE = '#ffffff';   // «сюда можно кликнуть сл
 let tileNames = new Map<number, string>();
 /** Переопределения цветов стран: countryIdx → 0xRRGGBB. Обновляется по SSE `countryColors`. */
 let countryColors = new Map<number, number>();
+/** countryIdx → username. Заполняется из SSE `countries` + порядка /start. */
+let countryOwners = new Map<number, string>();
 /** Накопленные приказы из SSE `ordersBatch`. Хост применяет их в resolveTurn. */
 let accumulatedOrders: SerializedOrder[] = [];
 
@@ -438,6 +456,134 @@ function ownerColor(ownerIdx: number | undefined): string {
     if (col == null) return '#e11d48';
     return '#' + (col >>> 0).toString(16).padStart(6, '0');
 }
+
+
+// ==================== Завершение по соглашению ====================
+function buildStandingRows(state: GameState | null): StandingRow[] {
+	if (!state) return [];
+	const rows: StandingRow[] = state.countries.map(c => {
+		let eco = 0;
+		for (const tile of c.tiles) eco += tile.economy;
+		return {
+			countryIdx: c.id,
+			username: usernameOfCountry(c.id),
+			economy: Math.round(eco * 1000) / 1000,
+			tiles: c.tiles.length,
+			treasury: c.treasury,
+			rank: 0,
+			color: ownerColor(c.id),
+			label: t('game.country', { id: c.id }),
+		};
+	});
+	rows.sort((a, b) => b.economy - a.economy || b.tiles - a.tiles || a.countryIdx - b.countryIdx);
+	let prev: number | null = null;
+	let rank = 0;
+	for (let i = 0; i < rows.length; i++) {
+		const r = rows[i]!;
+		if (prev === null || Math.abs(r.economy - prev) > 1e-9) { rank = i + 1; prev = r.economy; }
+		r.rank = rank;
+	}
+	return rows;
+}
+
+function usernameOfCountry(idx: number): string | null {
+	if (IS_TUTORIAL) {
+		if (idx === TUTORIAL_PLAYER_IDX) return myUsername;
+		if (idx === TUTORIAL_BOT_IDX) return t('game.bot');
+		return null;
+	}
+	return countryOwners.get(idx) ?? null;
+}
+
+function rowsFromEntries(entries: StandingEntry[]): StandingRow[] {
+	return entries.map(e => ({
+		countryIdx: e.countryIdx,
+		username: e.username,
+		economy: e.economy,
+		tiles: e.tiles,
+		treasury: e.treasury,
+		rank: e.rank,
+		color: ownerColor(e.countryIdx),
+		label: t('game.country', { id: e.countryIdx }),
+	}));
+}
+
+function endVoteForced(): boolean {
+	if (isAfk) return true;
+	const me = currentState?.countries[yourCountryIdx ?? -1];
+	return me != null && me.tiles.length === 0;
+}
+
+function renderEndGamePanel(): void {
+	renderEndGame({
+		visible: turns.length > 0,
+		you: endYou,
+		forced: endVoteForced(),
+		pending: endPending,
+		
+		rows: buildStandingRows(currentState),
+		yourCountryIdx,
+		gameOver: gameIsOver,
+	});
+}
+
+function tutorialRefreshEndVote(): void {
+	const bot = currentState?.countries[TUTORIAL_BOT_IDX];
+	const botAgreed = !bot || bot.tiles.length === 0;
+	endYou = tutorialEndVote || endVoteForced();
+	endPending = endYou && botAgreed;
+
+}
+
+function finishGame(rows: StandingRow[], turn: number): void {
+	gameIsOver = true;
+	pendingOrders = [];
+	investmentTiles.clear();
+	modeSelection.tiles = [];
+	closeAllOrderModals();
+	mapView.clearSelection();
+	mapView.clearHighlight();
+	mapView.setSelectionMode('none');
+	mapView.setExternalSelectionMode(false);
+	readyBtn.disabled = true;
+	afkBtn.disabled = true;
+	renderEndGamePanel();
+	showGameOver(rows, turn);
+}
+
+async function sendEndVote(next: boolean): Promise<void> {
+	if (gameIsOver) return;
+	if (IS_TUTORIAL) {
+		tutorialEndVote = next;
+		tutorialRefreshEndVote();
+		renderEndGamePanel();
+		return;
+	}
+	try {
+		const r = await fetch(`/lobby/${encodeURIComponent(CODE!)}/endvote`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ vote: next }),
+		});
+		if (!r.ok) {
+			let msg = t('err.http', { status: r.status });
+			try { const j = await r.json() as { error?: string }; if (j.error) msg = localizeServerMessage(j.error); } catch { /* */ }
+			mapStatus.textContent = msg;
+		}
+	} catch (err) {
+		mapStatus.textContent = t('err.network', { msg: err instanceof Error ? err.message : String(err) });
+	}
+}
+
+async function fetchStandings(): Promise<StandingsResponse | null> {
+	try {
+		const r = await fetch(`/lobby/${encodeURIComponent(CODE!)}/standings`);
+		if (!r.ok) return null;
+		return await r.json() as StandingsResponse;
+	} catch { return null; }
+}
+
+
 
 /**
  * Палитра градиента экономик:
@@ -713,7 +859,7 @@ function renderAfk(): void {
 }
 
 function isOrderingBlocked(): boolean {
-    return myReady || turns.length === 0 || isViewingHistory();
+	return gameIsOver || myReady || turns.length === 0 || isViewingHistory();
 }
 /** Экономический вид активен тогда и только тогда, когда игрок в режиме «Инвестиции» на живом ходу. */
 function isEconomyViewActive(): boolean {
@@ -729,7 +875,7 @@ function updateViewButtons(): void {
     backBtn.hidden = !hasBack;
     forwardBtn.hidden = !hasForward;
     forwardBtn.textContent = pending > 1 ? t('game.forwardPlus', { n: pending }) : t('game.forward');
-    turnViewBar.hidden = steps.length <= 1 || (!hasBack && !hasForward);
+	turnViewBar.hidden = !gameIsOver && (steps.length <= 1 || (!hasBack && !hasForward));
 }
 
 function describeOrder(o: Order): string {
@@ -891,18 +1037,23 @@ function updateMapInteraction(): void {
 }
 
 function renderReadyBar(): void {
-    if (isViewingHistory()) {
-        readyBtn.disabled = true;
-        readyBtn.textContent = t('game.readyHistory');
-    } else if (myReady) {
-        readyBtn.disabled = true;
-        readyBtn.textContent = t('game.readyDone');
-    } else {
-        readyBtn.disabled = false;
-        readyBtn.textContent = t('game.ready');
-    }
-
-    updateMapInteraction();
+	if (gameIsOver) {
+		readyBtn.disabled = true;
+		readyBtn.textContent = t('game.readyOver');
+		updateMapInteraction();
+		return;
+	}
+	if (isViewingHistory()) {
+		readyBtn.disabled = true;
+		readyBtn.textContent = t('game.readyHistory');
+	} else if (myReady) {
+		readyBtn.disabled = true;
+		readyBtn.textContent = t('game.readyDone');
+	} else {
+		readyBtn.disabled = false;
+		readyBtn.textContent = t('game.ready');
+	}
+	updateMapInteraction();
 }
 
 function renderFromView(): void {
@@ -921,6 +1072,7 @@ function renderAll(): void {
     renderOrders();
     renderReadyBar();
     renderModeBar();
+	renderEndGamePanel();
 }
 
 function removeOrder(index: number): void {
@@ -2798,7 +2950,12 @@ function runTutorialTurn(): void {
     mapView.clearSelection();
     mapView.clearHighlight();
 
-    renderAll();
+    tutorialRefreshEndVote();
+	if (endPending) {
+		finishGame(buildStandingRows(currentState), currentState?.turn ?? 0);
+		return;
+	}
+	renderAll();
 }
 
 
@@ -2878,6 +3035,8 @@ afkBtn.addEventListener('click', async () => {
         }
         renderAfk();
         renderParticipants();
+		tutorialRefreshEndVote();
+		renderEndGamePanel();
         return;
     }
     try {
@@ -2991,7 +3150,10 @@ async function bootstrapTutorial(): Promise<void> {
     lastHost = myUsername;
     lastAfk = new Set();
     isAfk = false;
-
+	
+	tutorialEndVote = false;
+	gameIsOver = false;
+	
     try {
         const r = await fetch('/1v1.spielmap');
         if (!r.ok) {
@@ -3046,6 +3208,8 @@ async function bootstrapTutorial(): Promise<void> {
 	viewingPhase = 'final';
     syncInvestOrder();
     renderAll();
+	tutorialRefreshEndVote();
+	renderEndGamePanel();
 }
 
 
@@ -3106,6 +3270,11 @@ async function bootstrap(): Promise<void> {
     syncInvestOrder();
     renderAll();
 
+	const st = await fetchStandings();
+	if (st && st.gameOver) {
+		finishGame(rowsFromEntries(st.standings), st.turn);
+	}
+
     eventSource = new EventSource(`/lobby/${encodeURIComponent(CODE!)}/events`);
     eventSource.onmessage = (e: MessageEvent<string>) => {
         let data: SseEvent;
@@ -3134,8 +3303,13 @@ async function bootstrap(): Promise<void> {
                 }
                 break;
 
-            case 'countries':
-                break;
+            case 'countries': {
+				// Порядок стран на сервере — сортировка по username (см. /start).
+				const sorted = data.countries.map(([u]) => u).sort((a, b) => a.localeCompare(b));
+				countryOwners = new Map(sorted.map((u, i) => [i, u]));
+				renderEndGamePanel();
+				break;
+			}
 
 			case 'gameStart':
 				void (async () => {
@@ -3225,6 +3399,16 @@ async function bootstrap(): Promise<void> {
 			case 'countryColors':
 				countryColors = new Map(data.colors);
 				renderAll();
+				break;
+			
+			case 'endVoteState':
+				endYou = data.you;
+                endPending = data.pending;
+                renderEndGamePanel();
+                break;
+			case 'gameEnded':
+				endPending = true;
+				finishGame(rowsFromEntries(data.standings), data.turn);
 				break;
             default: {
                 const _exhaustive: never = data;

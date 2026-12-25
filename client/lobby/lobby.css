@@ -97,7 +97,7 @@ body {
 #back-to-main {
     position: fixed;
     top: 10px;
-    right: 10px;
+    right: 100px;
     z-index: 10;
     color: #fff;
     text-decoration: none;
