@@ -26,17 +26,17 @@ const SHIELD = 'M12 3l7 3v6c0 4.2-2.9 7.6-7 9-4.1-1.4-7-4.8-7-9V6l7-3z';
 function buildTips(): Record<TipKey, Tip> {
   return {
     buy: {
-      title: t('tip.buy.title'), hotkey: 'B', accent: '#fbbf24',
-      icon: [SHIELD, 'M12 9.5v5M9.5 12h5'],
-      lead: t('tip.buy.lead'),
-      bullets: [t('tip.buy.b1'), t('tip.buy.b2'), t('tip.buy.b3')],
-    },
+		title: t('tip.buy.title'), hotkey: 'B', accent: '#fbbf24',
+		icon: [SHIELD, 'M12 9.5v5M9.5 12h5'],
+		lead: t('tip.buy.lead'),
+		bullets: [t('tip.buy.b1'), t('tip.buy.b2')],
+	},
     invest: {
-      title: t('tip.invest.title'), hotkey: 'E', accent: '#4ade80',
-      icon: ['M3 17l6-6 4 4 8-8', 'M15 7h6v6'],
-      lead: t('tip.invest.lead'),
-      bullets: [t('tip.invest.b1'), t('tip.invest.b2')],
-      note: t('tip.invest.note'),
+        title: t('tip.invest.title'), hotkey: 'E', accent: '#4ade80',
+        icon: ['M3 17l6-6 4 4 8-8', 'M15 7h6v6'],
+        lead: t('tip.invest.lead'),
+        bullets: [t('tip.invest.b1')],
+        note: t('tip.invest.note'),
     },
     gift: {
       title: t('tip.gift.title'), hotkey: 'G', accent: '#c084fc',

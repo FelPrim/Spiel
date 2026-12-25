@@ -181,12 +181,9 @@ let botAttackMode = false;
 
 let tutorialBgImg: HTMLImageElement | null = null;
 
-function updateTutorialBackground(turn: number): void {
+function updateTutorialBackground(_turn: number): void {
     if (!IS_TUTORIAL || !tutorialBgImg) return;
-    const src =
-        turn <= 0 ? '/tutorial.png'
-        : turn === 1 ? '/tutorial2.png'
-        : '/tutorial3.png';
+    const src = '/tutorial3.png';
     if (tutorialBgImg.dataset.bgSrc !== src) {
         tutorialBgImg.dataset.bgSrc = src;
         tutorialBgImg.src = src;
