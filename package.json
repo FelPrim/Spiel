@@ -8,10 +8,12 @@
     "start:prod": "NODE_ENV=production bun run server/server.ts",
     "build": "bun build server/server.ts --compile --outfile server/server",
     "build:prod": "NODE_ENV=production bun build server/server.ts --compile --outfile server/server",
-    "build:client:lobby": "esbuild client/lobby/lobby.ts --bundle --outfile=client/lobby/lobby.bundle.js --format=esm --sourcemap",
-    "build:client:game": "esbuild client/game/game.ts  --bundle --outfile=client/game/game.bundle.js  --format=esm --sourcemap",
-    "build:client": "npm run build:client:lobby && npm run build:client:game",
-    "typecheck:client": "tsc -p client/tsconfig.json --noEmit"
+	"build:client:main": "esbuild client/main.ts --bundle --outfile=client/main.bundle.js --format=esm --sourcemap",
+	"build:client:lobby": "esbuild client/lobby/lobby.ts --bundle --outfile=client/lobby/lobby.bundle.js --format=esm --sourcemap",
+	"build:client:game": "esbuild client/game/game.ts --bundle --outfile=client/game/game.bundle.js --format=esm --sourcemap",
+	"build:client:editor": "esbuild client/editor/main.js --bundle --outfile=client/editor/editor.bundle.js --format=esm --sourcemap",
+	"build:client": "npm run build:client:main && npm run build:client:lobby && npm run build:client:game && npm run build:client:editor",
+	"typecheck:client": "tsc -p client/tsconfig.json --noEmit"
   },
   "devDependencies": {
     "@types/bun": "^1.5.0",

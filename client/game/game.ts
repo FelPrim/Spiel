@@ -31,6 +31,7 @@ import {
     drawSupportDefense,
 } from './arrow';
 import { initOrderTooltips, tipKeyForOrderType } from './tooltips';
+import { t, initClientI18n, onLangChange, localizeServerMessage } from '../../shared/i18n/i18n';
 
 const urlParams = new URLSearchParams(location.search);
 const IS_TUTORIAL = urlParams.get('tutorial') === '1';
@@ -144,6 +145,8 @@ mapView.onStatus(text => { mapStatus.textContent = text; });
 mapView.setSelectionMode('tile');
 
 initOrderTooltips();
+initClientI18n();
+onLangChange(() => renderAll());
 
 // ==================== Состояние ====================
 let myUsername: string | null = null;
@@ -647,8 +650,8 @@ function renderTurnInfo(): void {
     const e = turns[viewingIndex];
     if (!e) { turnNumberEl.textContent = '—'; return; }
     let text = String(e.turn);
-    if (currentPhase() === 'movement') text += ' (движение)';
-    if (isViewingHistory()) text += ' · история';
+    if (currentPhase() === 'movement') text += t('game.movementSuffix');
+    if (isViewingHistory()) text += t('game.historySuffix');
     turnNumberEl.textContent = text;
     updateTutorialBackground(e.turn);
 }
@@ -657,15 +660,15 @@ function renderCountryInfo(): void {
     const state = getDisplayState();
     if (!state || yourCountryIdx == null) {
         countryNameEl.textContent = '—';
-        countryTreasEl.textContent = 'Казна: —';
-        countryTilesEl.textContent = 'Провинций: —';
+        countryTreasEl.textContent = t('game.treasuryEmpty');
+        countryTilesEl.textContent = t('game.provincesEmpty');
         return;
     }
     const c = state.countries[yourCountryIdx];
     if (!c) {
         countryNameEl.textContent = '—';
-        countryTreasEl.textContent = 'Казна: —';
-        countryTilesEl.textContent = 'Провинций: —';
+        countryTreasEl.textContent = t('game.treasuryEmpty');
+        countryTilesEl.textContent = t('game.provincesEmpty');
         return;
     }
     const income = Math.round(c.tiles.reduce((s, t) => s + t.economy, 0) * 1000) / 1000;
@@ -678,9 +681,9 @@ function renderCountryInfo(): void {
         treasury = Math.round((c.treasury - spentTreasury()) * 1000) / 1000;
     }
 
-    countryTreasEl.textContent = `Казна: ${treasury}/${income} ₵`;
-    countryNameEl.textContent = `Страна #${c.id}`;
-    countryTilesEl.textContent = `Провинций: ${c.tiles.length}`;
+    countryTreasEl.textContent = t('game.treasury', { treasury, income });
+    countryNameEl.textContent = t('game.country', { id: c.id });
+    countryTilesEl.textContent = t('game.provinces', { count: c.tiles.length });
 	
 	// Синхронизируем пикер цвета (не трогаем, пока он открыт пользователем).
 	const mapInfo = mapView.loadedMapData?.info;
@@ -698,9 +701,9 @@ function renderParticipants(): void {
         const li = document.createElement('li');
         li.textContent = name;
         if (name === myUsername) li.style.fontWeight = 'bold';
-        if (name === lastHost) li.textContent += ' (хост)';
+        if (name === lastHost) li.textContent += t('game.hostSuffix');
         if (lastAfk.has(name)) {
-            li.textContent += ' (АФК)';
+            li.textContent += t('game.afkSuffix');
             li.classList.add('afk');
         }
         listEl.appendChild(li);
@@ -709,7 +712,7 @@ function renderParticipants(): void {
 
 function renderAfk(): void {
     afkBtn.classList.toggle('active', isAfk);
-    afkBtn.textContent = isAfk ? 'Вернуться' : 'АФК';
+    afkBtn.textContent = isAfk ? t('game.returnFromAfk') : t('game.afk');
 }
 
 function isOrderingBlocked(): boolean {
@@ -728,24 +731,25 @@ function updateViewButtons(): void {
     const pending = steps.length - 1 - pos;
     backBtn.hidden = !hasBack;
     forwardBtn.hidden = !hasForward;
-    forwardBtn.textContent = pending > 1 ? `Вперёд ▶ (+${pending})` : 'Вперёд ▶';
+    forwardBtn.textContent = pending > 1 ? t('game.forwardPlus', { n: pending }) : t('game.forward');
     turnViewBar.hidden = steps.length <= 1 || (!hasBack && !hasForward);
 }
 
 function describeOrder(o: Order): string {
-    switch (o.type) {
-        case 1: {
-            if (o.tiles.length === 0 && o.investments === 0) return 'Инвестиции: не заданы';
-            return `Инвестиции ${o.investments} ₵ × ${o.tiles.length} тайл(ов)`;
-        }
-        case 3: return `Подарок ${o.gift} ₵ стране #${o.recipient.id}`;
-        case 4: return `Покупка: ${o.infantry} пех., ${o.cannons} пуш.`;
-        case 5: return `Отступление: ${o.tile.id} → ${o.retreat_province.id}`;
-        case 6: return `Движение: ${o.from.id} → ${o.to.id} (${o.infantry} пех., ${o.cannons} пуш.)`;
-        case 7: return `Поддержка: ${o.from.id} ⇒ ${o.target_from.id}→${o.target_to.id} (${o.infantry} пех., ${o.cannons} пуш.)`;
-        case 8: return `Защита: ${o.from.id} → ${o.target.id} (${o.infantry} пех., ${o.cannons} пуш.)`;
+  switch (o.type) {
+    case 1: {
+      if (o.tiles.length === 0 && o.investments === 0) return t('order.investNone');
+      return t('order.invest', { amount: o.investments, tiles: o.tiles.length });
     }
+    case 3: return t('order.gift', { amount: o.gift, id: o.recipient.id });
+    case 4: return t('order.buy', { inf: o.infantry, can: o.cannons });
+    case 5: return t('order.retreat', { from: o.tile.id, to: o.retreat_province.id });
+    case 6: return t('order.move', { from: o.from.id, to: o.to.id, inf: o.infantry, can: o.cannons });
+    case 7: return t('order.sa', { from: o.from.id, tf: o.target_from.id, to: o.target_to.id, inf: o.infantry, can: o.cannons });
+    case 8: return t('order.sd', { from: o.from.id, to: o.target.id, inf: o.infantry, can: o.cannons });
+  }
 }
+
 
 function renderWarning(): void {
     if (!currentState || yourCountryIdx == null || isOrderingBlocked()) {
@@ -758,7 +762,7 @@ function renderWarning(): void {
 
 function renderInvestStatus(): void {
     investStatusEl.hidden = false;
-    investCountEl.textContent = `${investmentTiles.size} тайл(ов)`;
+    investCountEl.textContent = t('game.tileCount', { n: investmentTiles.size });
     investAmountEl.readOnly = true;
     investAmountEl.value = String(investedAmount());
 
@@ -777,7 +781,7 @@ function renderOrders(): void {
     if (pendingOrders.length === 0) {
         const li = document.createElement('li');
         li.className = 'orders-empty';
-        li.textContent = 'Нет приказов';
+        li.textContent = t('game.noOrders');
         ordersListEl.appendChild(li);
     } else {
         pendingOrders.forEach((o, i) => {
@@ -793,7 +797,7 @@ function renderOrders(): void {
                 const btn = document.createElement('button');
                 btn.type = 'button';
                 btn.textContent = '×';
-                btn.title = 'Удалить';
+                btn.title = t('game.remove');
                 btn.addEventListener('click', () => removeOrder(i));
                 li.appendChild(btn);
             }
@@ -808,8 +812,8 @@ function renderOrders(): void {
     const viewBanner = document.getElementById('orders-view-banner');
     if (viewBanner) {
         viewBanner.textContent = movementView
-            ? `Ход ${turns[viewingIndex]?.turn ?? '—'} · фаза движения: войска уже вышли, бои ещё не разрешены. «Вперёд ▶» — итог хода.`
-            : '';
+		  ? t('game.movementBanner', { turn: turns[viewingIndex]?.turn ?? '—' })
+		  : '';
     }
 
     renderHint();
@@ -833,29 +837,22 @@ function renderOrders(): void {
 
 
 function hintForMode(mode: OrderMode, sel: number[]): string {
-    switch (mode) {
-        case 'move':
-            if (sel.length === 0) return 'Перемещение · шаг 1/2 — кликните свой тайл-источник.';
-            return 'Перемещение · шаг 2/2 — кликните соседний тайл-назначение.';
-        case 'supportAttack':
-            if (sel.length === 0) return 'Поддержка атаки · шаг 1/3 — выберите свой тайл-источник.';
-            if (sel.length === 1) return 'Поддержка атаки · шаг 2/3 — выберите тайл атаки (target_from). Можно тот же, что и источник.';
-            return 'Поддержка атаки · шаг 3/3 — выберите тайл-цель атаки (target_to).';
-        case 'supportDefense':
-            if (sel.length === 0) return 'Поддержка обороны · шаг 1/2 — выберите свой тайл-источник.';
-            return 'Поддержка обороны · шаг 2/2 — выберите соседний защищаемый тайл.';
-		case 'invest':
-			return 'Инвестиции: кликайте тайлы (в том числе чужие). Сумма — остаток казны после покупок, подарков и «Оставить в казне». Приказ уйдёт при нажатии «Готов».';
-        case 'gift':
-            return 'Кликните столицу другой страны — откроется ввод суммы.';
-        case 'retreat':
-            if (sel.length === 0) return 'Отступление · шаг 1/2 — выберите тайл-источник (любой, не обязательно свой).';
-            return 'Отступление · шаг 2/2 — выберите соседний тайл, куда отступать.';
-        case 'rename':
-            return 'Кликните свою провинцию — откроется ввод нового имени.';
-        case 'none':
-            return 'Режим без взаимодействия — карта только панорамируется.';
-    }
+  switch (mode) {
+    case 'move':
+      return sel.length === 0 ? t('hint.move1') : t('hint.move2');
+    case 'supportAttack':
+      if (sel.length === 0) return t('hint.sa1');
+      if (sel.length === 1) return t('hint.sa2');
+      return t('hint.sa3');
+    case 'supportDefense':
+      return sel.length === 0 ? t('hint.sd1') : t('hint.sd2');
+    case 'invest': return t('hint.invest');
+    case 'gift': return t('hint.gift');
+    case 'retreat':
+      return sel.length === 0 ? t('hint.retreat1') : t('hint.retreat2');
+    case 'rename': return t('hint.rename');
+    case 'none': return t('hint.none');
+  }
 }
 
 /**
@@ -865,20 +862,10 @@ function hintForMode(mode: OrderMode, sel: number[]): string {
  * текущему шагу режима.
  */
 function renderHint(): void {
-	if (isViewingHistory()) {
-		ordersHintEl.textContent =
-		'Просмотр истории ходов — приказы недоступны. Нажимайте «Вперёд ▶», чтобы вернуться к текущему ходу.';
-		return;
-	}
-	if (myReady) {
-		ordersHintEl.textContent = 'Ожидание других игроков…';
-		return;
-	}
-	if (turns.length === 0) {
-		ordersHintEl.textContent = 'Ожидание начала игры…';
-		return;
-	}
-	ordersHintEl.textContent = hintForMode(activeMode, modeSelection.tiles);
+  if (isViewingHistory()) { ordersHintEl.textContent = t('hint.history'); return; }
+  if (myReady) { ordersHintEl.textContent = t('hint.waiting'); return; }
+  if (turns.length === 0) { ordersHintEl.textContent = t('hint.notStarted'); return; }
+  ordersHintEl.textContent = hintForMode(activeMode, modeSelection.tiles);
 }
 
 function renderModeBar(): void {
@@ -909,13 +896,13 @@ function updateMapInteraction(): void {
 function renderReadyBar(): void {
     if (isViewingHistory()) {
         readyBtn.disabled = true;
-        readyBtn.textContent = 'Просмотр истории';
+        readyBtn.textContent = t('game.readyHistory');
     } else if (myReady) {
         readyBtn.disabled = true;
-        readyBtn.textContent = 'Готов ✓';
+        readyBtn.textContent = t('game.readyDone');
     } else {
         readyBtn.disabled = false;
-        readyBtn.textContent = 'Готов';
+        readyBtn.textContent = t('game.ready');
     }
 
     updateMapInteraction();
@@ -1444,7 +1431,7 @@ function renderOrderBuyCost(): void {
     const { inf, can } = clampBuyValues(rawInf, rawCan);
     const cost = inf * INF_COST + can * CAN_COST;
 
-    orderBuyCostEl.textContent = `Итого: ${cost} ₵`;
+    orderBuyCostEl.textContent = t('buy.total', { cost });
     orderBuyOkEl.disabled = (inf === 0 && can === 0);
 }
 
@@ -1454,7 +1441,7 @@ function openOrderBuyModal(): void {
     if (!me) return;
 
     const avail = maxForArmy();
-    orderBuyBudgetEl.textContent = `Доступно из казны: ${avail} ₵`;
+    orderBuyBudgetEl.textContent = t('buy.available', { amount: avail });
     orderBuyInfEl.value = '0';
     orderBuyCanEl.value = '0';
     orderBuyLastEdited = null;
@@ -1521,8 +1508,8 @@ orderBuyBtn.addEventListener('click', () => {
 ordersResetBtn.addEventListener('click', () => {
     if (isOrderingBlocked()) return;
     openConfirmModal({
-        title: 'Сбросить все приказы?',
-        body: 'Будут удалены все приказы, включая инвестиции. Действие необратимо.',
+        title: t('reset.title'),
+        body: t('reset.body'),
 		onConfirm: () => {
 			pendingOrders = [];
 			investmentTiles.clear();
@@ -1814,7 +1801,7 @@ function openMoneyModal(cfg: MoneyModalConfig): void {
     moneyModalConfig = cfg;
     moneyTitleEl.textContent = cfg.title;
     moneyMaxEl.textContent = cfg.subtitle;
-    moneyLabelEl.textContent = cfg.label ?? 'Сумма, ₵:';
+    moneyLabelEl.textContent = cfg.label ?? t('game.amountLabel');
     moneyInputEl.value = '0';
     moneyModal.hidden = false;
     moneyInputEl.focus();
@@ -1920,12 +1907,12 @@ renameOkEl.addEventListener('click', async () => {
             body: JSON.stringify({ tileId, name }),
         });
         if (!r.ok) {
-            let msg = `Ошибка ${r.status}`;
-            try { const j = await r.json() as { error?: string }; if (j.error) msg = j.error; } catch { /* */ }
+            let msg = t('err.http', { status: r.status });
+            try { const j = await r.json() as { error?: string }; if (j.error) msg = localizeServerMessage(j.error); } catch { /* */ }
             mapStatus.textContent = msg;
         }
     } catch (err) {
-        mapStatus.textContent = 'Ошибка сети: ' + (err instanceof Error ? err.message : String(err));
+        mapStatus.textContent = t('err.network', { msg: err instanceof Error ? err.message : String(err) });
     }
 });
 
@@ -1946,12 +1933,12 @@ countryColorEl.addEventListener('change', async () => {
       body: JSON.stringify({ color: hex }),
     });
     if (!r.ok) {
-      let msg = `Ошибка ${r.status}`;
-      try { const j = await r.json() as { error?: string }; if (j.error) msg = j.error; } catch { /* */ }
+      let msg = t('err.http', { status: r.status });
+      try { const j = await r.json() as { error?: string }; if (j.error) msg = localizeServerMessage(j.error); } catch { /* */ }
       mapStatus.textContent = msg;
     }
   } catch (err) {
-    mapStatus.textContent = 'Ошибка сети: ' + (err instanceof Error ? err.message : String(err));
+    mapStatus.textContent = t('err.network', { msg: err instanceof Error ? err.message : String(err) });
   }
 });
 
@@ -1995,8 +1982,8 @@ function handleMoveClick(tileId: number): void {
             { tiles: [tileId], color: HL_ORANGE },
         ]);
         openTroopModal({
-            title: `Движение: ${fromId} → ${tileId}`,
-            subtitle: `Доступно: ${avail.inf} пех., ${avail.can} пуш.`,
+            title: t('modal.moveTitle', { from: fromId, to: tileId }),
+            subtitle: t('modal.troops', { inf: avail.inf, can: avail.can }),
             maxInf: avail.inf,
             maxCan: avail.can,
             totalInf: fromTile.defenders.army.infantry,
@@ -2058,8 +2045,8 @@ function handleSupportDefenseClick(tileId: number): void {
         { tiles: [tileId], color: HL_ORANGE },
     ]);
     openTroopModal({
-        title: `Поддержка обороны: ${fromId} → ${tileId}`,
-        subtitle: `Доступно: ${avail.inf} пех., ${avail.can} пуш.`,
+        title: t('modal.sdTitle', { from: fromId, to: tileId }),
+        subtitle: t('modal.troops', { inf: avail.inf, can: avail.can }),
         maxInf: avail.inf,
         maxCan: avail.can,
         totalInf: fromTile.defenders.army.infantry,
@@ -2129,8 +2116,8 @@ function handleSupportAttackClick(tileId: number): void {
         [...preview.entries()].map(([id, color]) => ({ tiles: [id], color })),
     );
     openTroopModal({
-        title: `Поддержка атаки: ${fromId} → ${targetFromId} ⇒ ${tileId}`,
-        subtitle: `Доступно: ${avail.inf} пех., ${avail.can} пуш.`,
+        title: t('modal.saTitle', { from: fromId, tf: targetFromId, to: tileId }),
+        subtitle: t('modal.troops', { inf: avail.inf, can: avail.can }),
         maxInf: avail.inf,
         maxCan: avail.can,
         totalInf: fromTile.defenders.army.infantry,
@@ -2196,8 +2183,8 @@ function handleGiftClick(tileId: number): void {
     if (avail <= 0) return;
 
     openMoneyModal({
-        title: `Подарок стране #${recipient.id}`,
-        subtitle: `Доступно: ${avail} ₵`,
+        title: t('modal.giftTitle', { id: recipient.id }),
+        subtitle: t('modal.money', { amount: avail }),
         max: avail,
         onSubmit: (gift) => {
             if (gift <= 0) return;
@@ -2208,7 +2195,6 @@ function handleGiftClick(tileId: number): void {
     });
 }
 
-// --- Order 5: отступление ---
 // --- Order 5: отступление ---
 function handleRetreatClick(tileId: number): void {
     if (!currentState || yourCountryIdx == null) return;
@@ -2238,8 +2224,8 @@ function handleRetreatClick(tileId: number): void {
         { tiles: [tileId], color: HL_ORANGE },
     ]);
     openConfirmModal({
-        title: `Отступление: ${fromId} → ${tileId}`,
-        body: 'Назначить этот тайл как точку отступления для своих войск из указанного тайла?',
+        title: t('modal.retreatTitle', { from: fromId, to: tileId }),
+        body: t('modal.retreatBody'),
         onConfirm: () => {
             const fromTile = currentState!.tiles[fromId]!;
             for (let i = pendingOrders.length - 1; i >= 0; i--) {
@@ -2301,7 +2287,7 @@ readyBtn.addEventListener('click', async () => {
         return;
     }
     readyBtn.disabled = true;
-    readyBtn.textContent = 'Отправка...';
+    readyBtn.textContent = t('game.sending');
 
     try {
         const r = await fetch(`/lobby/${encodeURIComponent(CODE!)}/orders`, {
@@ -2311,11 +2297,11 @@ readyBtn.addEventListener('click', async () => {
         });
 		
         if (!r.ok) {
-            let msg = `Ошибка ${r.status}`;
-            try { const j = await r.json() as { error?: string }; if (j.error) msg = j.error; } catch { /* */ }
+            let msg = t('err.http', { status: r.status });
+            try { const j = await r.json() as { error?: string }; if (j.error) msg = localizeServerMessage(j.error); } catch { /* */ }
             mapStatus.textContent = msg;
             readyBtn.disabled = false;
-            readyBtn.textContent = 'Готов';
+            readyBtn.textContent = t('game.ready');
             return;
         }
         myReady = true;
@@ -2328,9 +2314,9 @@ readyBtn.addEventListener('click', async () => {
         renderModeBar();
     } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        mapStatus.textContent = 'Ошибка сети: ' + msg;
+        mapStatus.textContent = t('err.network', { msg });
         readyBtn.disabled = false;
-        readyBtn.textContent = 'Готов';
+        readyBtn.textContent = t('game.ready');
     }
 });
 
@@ -2383,8 +2369,11 @@ function minExtraInfantryForBattle(
 }
 
 /**
- * Считает, сколько пехоты нужно докупить боту на этом ходу, чтобы
- * удержать тайл `defenseId` в пределах горизонта `horizon` ходов.
+ * Сколько пехоты докупить для удержания `defenseId` в горизонте `horizon`,
+ * и насколько тайл недозащищён ПРЯМО СЕЙЧАС (earlyGap) — т.е. падёт раньше,
+ * чем придут покупки. Сканируем ВСЕ ходы t=0..maxT (а не только t>=buyArrivalT),
+ * иначе не видно ранней атаки соседа. Худший случай покупок игрока теперь
+ * учитывает накопленный доход — бюджет защиты «ценой всего».
  */
 function calcDefenseBuyNeed(
     state: GameState,
@@ -2394,8 +2383,8 @@ function calcDefenseBuyNeed(
     horizon: number,
     includeWorstFutureBuys: boolean,
     extraEnemyCan = 0,
-): number {
-    const capId = state.tilescount - 1; // 6 на 1v1.spielmap
+): { need: number; earlyGap: number } {
+    const capId = state.tilescount - 1;
     const buyArrivalT = Math.max(0, capId - defenseId);
 
     const botInfAt = (id: number): number => {
@@ -2408,54 +2397,106 @@ function calcDefenseBuyNeed(
     };
 
     const playerEco = player.tiles.reduce((s, t) => s + t.economy, 0);
-    const maxT = includeWorstFutureBuys ? Math.max(horizon, buyArrivalT + 1) : horizon - 1;
+    const maxT = includeWorstFutureBuys
+        ? Math.max(horizon, buyArrivalT + 1)
+        : Math.max(horizon - 1, buyArrivalT);
 
-    let neededBuy = 0;
+    let need = 0;
+    let earlyGap = 0;
 
-    for (let t = buyArrivalT; t <= maxT; t++) {
-        // Все войска противника, которые могут дойти до defenseId за t ходов (dist <= t + 1)
+    for (let t = 0; t <= maxT; t++) {
         let enemyInf = 0;
         let enemyCan = extraEnemyCan;
         for (let j = 0; j < defenseId; j++) {
             const tile = state.tiles[j];
             if (!tile || tile.owner !== player) continue;
-            const dist = defenseId - j;
-            if (dist <= t + 1) {
+            if (defenseId - j <= t + 1) {
                 enemyInf += tile.defenders.army.infantry;
                 enemyCan += tile.defenders.army.cannons;
             }
         }
-
-        // Худший случай дозакупки игрока в столице (актуально для горизонта 4 хода на тайле 3)
         if (includeWorstFutureBuys) {
             const playerCapDist = defenseId - TUTORIAL_PLAYER_CAP;
             if (t >= playerCapDist) {
                 enemyInf += Math.floor(player.treasury);
-            }
-            if (t >= playerCapDist + 1) {
-                enemyInf += Math.floor(playerEco);
+                enemyInf += Math.floor(playerEco) * (t - playerCapDist);
             }
         }
 
-        // Существующие силы бота, успевающие к моменту t
         let existing2x = 0;
-        for (let k = defenseId; k <= Math.min(capId, defenseId + t); k++) {
-            existing2x += botInfAt(k);
-        }
+        for (let k = defenseId; k <= Math.min(capId, defenseId + t); k++) existing2x += botInfAt(k);
         const existing1x = defenseId + t + 1 <= capId ? botInfAt(defenseId + t + 1) : 0;
-
         let botCan = 0;
-        for (let k = defenseId; k <= Math.min(capId, defenseId + t + 1); k++) {
-            botCan += botCanAt(k);
-        }
-
+        for (let k = defenseId; k <= Math.min(capId, defenseId + t + 1); k++) botCan += botCanAt(k);
         const enemyInfEff = Math.max(0, enemyInf - botCan);
-        const addsTo: '1x' | '2x' = (defenseId === capId || t > buyArrivalT) ? '2x' : '1x';
-        const need = minExtraInfantryForBattle(existing2x, existing1x, enemyInfEff, enemyCan, addsTo);
-        if (need > neededBuy) neededBuy = need;
-    }
 
-    return neededBuy;
+        if (t < buyArrivalT) {
+            // Покупки ещё не успевают. Брешь гарнизона имеет смысл только если
+            // на этом ходу действительно есть кого встречать: пустой тайл без
+            // атакующих не «падает», и скупать всю казну не нужно.
+            if (enemyInf > 0 || enemyCan > 0) {
+                earlyGap = Math.max(earlyGap,
+                    minExtraInfantryForBattle(existing2x, existing1x, enemyInfEff, enemyCan, '2x'));
+            }
+        } else {
+            const addsTo: '1x' | '2x' = (defenseId === capId || t > buyArrivalT) ? '2x' : '1x';
+            need = Math.max(need,
+                minExtraInfantryForBattle(existing2x, existing1x, enemyInfEff, enemyCan, addsTo));
+        }
+    }
+    return { need, earlyGap };
+}
+
+/** Минимальный гарнизон в `defenseId`, чтобы пережить атаку игрока на следующем ходу (тыл помогает как 1x). */
+function garrisonToHoldNow(
+    state: GameState,
+    bot: GameState['countries'][number],
+    player: GameState['countries'][number],
+    defenseId: number,
+): number {
+    const capId = state.tilescount - 1;
+    const botInfAt = (id: number): number => {
+        const t = state.tiles[id];
+        return t && t.owner === bot ? t.defenders.army.infantry : 0;
+    };
+    const botCanAt = (id: number): number => {
+        const t = state.tiles[id];
+        return t && t.owner === bot ? t.defenders.army.cannons : 0;
+    };
+    let enemyInf = 0, enemyCan = 0;
+    for (let j = 0; j < defenseId; j++) {
+        const tile = state.tiles[j];
+        if (!tile || tile.owner !== player) continue;
+        if (defenseId - j <= 1) {
+            enemyInf += tile.defenders.army.infantry;
+            enemyCan += tile.defenders.army.cannons;
+        }
+    }
+    const cur = botInfAt(defenseId);
+    const rear1x = defenseId + 1 <= capId ? botInfAt(defenseId + 1) : 0;
+    const enemyInfEff = Math.max(0, enemyInf - botCanAt(defenseId));
+    return cur + minExtraInfantryForBattle(cur, rear1x, enemyInfEff, enemyCan, '2x');
+}
+
+/** Совокупная угроза игрока центру в пределах `horizon` ходов (полевая армия + покупки). */
+function playerReachableThreat(
+    state: GameState,
+    player: GameState['countries'][number],
+    defenseId: number,
+    horizon: number,
+): { inf: number; can: number } {
+    let inf = 0, can = 0;
+    for (let j = 0; j < defenseId; j++) {
+        const tile = state.tiles[j];
+        if (!tile || tile.owner !== player) continue;
+        if (defenseId - j <= horizon) {
+            inf += tile.defenders.army.infantry;
+            can += tile.defenders.army.cannons;
+        }
+    }
+    const playerEco = player.tiles.reduce((s, t) => s + t.economy, 0);
+    inf += Math.floor(player.treasury) + 2 * Math.floor(playerEco);
+    return { inf, can };
 }
 
 function buildHardBotOrders(
@@ -2468,31 +2509,20 @@ function buildHardBotOrders(
     if (!bot || !player) return [];
 
     const orders: Order[] = [];
-    const capId = state.tilescount - 1; // 6
+    const capId = state.tilescount - 1;
 
-    // 0) Первый ход: задаём отступления "назад" (от столицы игрока) и стартовый план
+    // 0) Первый ход — отступления и стартовый план (без изменений).
     if (state.turn === 0) {
         for (const tile of state.tiles) {
             const retreatId = tile.id < targetTileId ? tile.id - 1 : tile.id + 1;
             const retreatTile = state.tiles[retreatId];
             if (!retreatTile || !tile.neighbours.includes(retreatTile)) continue;
-            orders.push({
-                type: 5,
-                owner: bot,
-                tile,
-                retreat_province: retreatTile,
-            });
+            orders.push({ type: 5, owner: bot, tile, retreat_province: retreatTile });
         }
-
         const buyInf = bot.treasury >= 1 ? 1 : 0;
-        if (buyInf > 0) {
-            orders.push({ type: 4, owner: bot, infantry: buyInf, cannons: 0 });
-        }
-
+        if (buyInf > 0) orders.push({ type: 4, owner: bot, infantry: buyInf, cannons: 0 });
         const investAmount = round3Down(bot.treasury - buyInf);
-        const initTiles = [4, 5, 6]
-            .map(id => state.tiles[id])
-            .filter((t): t is Tile => Boolean(t));
+        const initTiles = [4, 5, 6].map(id => state.tiles[id]).filter((t): t is Tile => Boolean(t));
         if (investAmount > 0 && initTiles.length > 0) {
             orders.push({ type: 1, owner: bot, investments: investAmount, tiles: initTiles });
         }
@@ -2502,30 +2532,34 @@ function buildHardBotOrders(
     const botEco = bot.tiles.reduce((s, t) => s + t.economy, 0);
     const playerEco = player.tiles.reduce((s, t) => s + t.economy, 0);
 
-    // 1) Переключение долгосрочного / краткосрочного режима по экономике
+    const middleTile = state.tiles[MIDDLE_TILE_ID];
+    const contestMiddle = Boolean(middleTile && middleTile.economy >= MIDDLE_ECO_TRIGGER);
+    const centerIsBot = Boolean(middleTile && middleTile.owner === bot);
+    const centerInDanger = contestMiddle && !centerIsBot; // ценный центр ещё не наш
+
+    // 1) Пока ценный центр не под нашим контролем — не гонимся к столице игрока.
     if (!botAttackMode) {
         const coreSafe = state.tiles[4]?.owner === bot || botEco >= 2 * Math.max(playerEco, 1);
-        if (state.turn >= 2 && coreSafe && botEco >= ATTACK_ECO_ON_RATIO * Math.max(playerEco, 1)) {
+        if (state.turn >= 2 && coreSafe && !centerInDanger
+            && botEco >= ATTACK_ECO_ON_RATIO * Math.max(playerEco, 1)) {
             botAttackMode = true;
         }
-    } else if (botEco < ATTACK_ECO_OFF_RATIO * Math.max(playerEco, 1)) {
+    } else if (botEco < ATTACK_ECO_OFF_RATIO * Math.max(playerEco, 1) || centerInDanger) {
         botAttackMode = false;
     }
 
-    // 2) Краткосрочный режим: экономика заметно сильнее — давим пехотой до победы
+    // 2) Атака: ценный центр держим гарнизоном, вперёд идёт только излишек.
     if (botAttackMode) {
         const buyInf = Math.floor(bot.treasury);
-        if (buyInf > 0) {
-            orders.push({ type: 4, owner: bot, infantry: buyInf, cannons: 0 });
-        }
+        if (buyInf > 0) orders.push({ type: 4, owner: bot, infantry: buyInf, cannons: 0 });
 
         const ownedIds = bot.tiles.map(t => t.id);
         const frontId = ownedIds.length > 0 ? Math.min(...ownedIds) : capId;
-
         let rearInf = 0;
-        for (const t of bot.tiles) {
-            if (t.id > frontId) rearInf += t.defenders.army.infantry;
-        }
+        for (const t of bot.tiles) if (t.id > frontId) rearInf += t.defenders.army.infantry;
+
+        const holdForce = (contestMiddle && centerIsBot)
+            ? garrisonToHoldNow(state, bot, player, MIDDLE_TILE_ID) : 0;
 
         for (const tile of state.tiles) {
             if (tile.owner !== bot) continue;
@@ -2533,49 +2567,43 @@ function buildHardBotOrders(
             const can = tile.defenders.army.cannons;
             if (inf <= 0 && can <= 0) continue;
             if (tile.id <= targetTileId) continue;
-
             const nextTile = state.tiles[tile.id - 1];
             if (!nextTile || !tile.neighbours.includes(nextTile)) continue;
 
-            if (tile.id > frontId) {
+            let sendInf = inf;
+            if (tile.id === MIDDLE_TILE_ID && contestMiddle && centerIsBot) {
+                sendInf = Math.max(0, inf - holdForce);
+                if (sendInf <= 0) continue;
+            }
+
+            if (tile.id > frontId && tile.id !== MIDDLE_TILE_ID) {
                 orders.push({ type: 6, owner: bot, from: tile, to: nextTile, infantry: inf, cannons: can });
                 continue;
             }
 
-            // Авангард: идём вперёд, если пробиваем следующий тайл (и не лезем малым отрядом в крупный стек)
             const nInf = nextTile.owner === player ? nextTile.defenders.army.infantry : 0;
             const nCan = nextTile.owner === player ? nextTile.defenders.army.cannons : 0;
             const next2 = nextTile.id - 1 >= 0 ? state.tiles[nextTile.id - 1] : undefined;
             const n2Threat = next2 && next2.owner === player
-                ? next2.defenders.army.infantry + next2.defenders.army.cannons
-                : 0;
+                ? next2.defenders.army.infantry + next2.defenders.army.cannons : 0;
+            const canBreakNext = sendInf > 2 * nInf + nCan;
+            const safeFromEmptyWalkIn = nInf > 0 || nCan > 0 || sendInf > n2Threat || (rearInf + buyInf === 0);
 
-            const canBreakNext = inf > 2 * nInf + nCan;
-            const safeFromEmptyWalkIn = nInf > 0 || nCan > 0 || inf > n2Threat || (rearInf + buyInf === 0);
-
-            if (canBreakNext && safeFromEmptyWalkIn) {
-                orders.push({ type: 6, owner: bot, from: tile, to: nextTile, infantry: inf, cannons: can });
+            if (nextTile.owner !== player || (canBreakNext && safeFromEmptyWalkIn)) {
+                orders.push({ type: 6, owner: bot, from: tile, to: nextTile, infantry: sendInf, cannons: can });
             }
         }
-
         return orders;
     }
 
-    // 3) Долгосрочный режим: защита ключевых тайлов + инвестиции
-    const middleTile = state.tiles[MIDDLE_TILE_ID];
-    const contestMiddle = Boolean(middleTile && middleTile.economy >= MIDDLE_ECO_TRIGGER);
+    // 3) Долгосрочный режим: защита / оспаривание ключевого фронта.
     const desiredFrontId = contestMiddle ? MIDDLE_TILE_ID : 4;
     const desiredFrontTile = state.tiles[desiredFrontId];
 
-    // Актуальный передний тайл, который бот сейчас физически контролирует (>= desiredFrontId)
     let ownedFrontId = capId;
     for (let id = desiredFrontId; id <= capId; id++) {
-        if (state.tiles[id]?.owner === bot) {
-            ownedFrontId = id;
-            break;
-        }
+        if (state.tiles[id]?.owner === bot) { ownedFrontId = id; break; }
     }
-
     let totalBotInfRear = 0;
     for (let id = desiredFrontId; id <= capId; id++) {
         const t = state.tiles[id];
@@ -2583,102 +2611,84 @@ function buildHardBotOrders(
     }
 
     let neededInf = 0;
+    let earlyGap = 0;
 
     if (desiredFrontTile && desiredFrontTile.owner === player) {
-        // Цель (тайл 3 с высокой экономикой или отнятый тайл 4) сейчас у игрока:
-        // считаем, сколько нужно на прорыв + удержание на 3/4 хода + защиту своего тыла.
         const targetInf = desiredFrontTile.defenders.army.infantry;
         const targetCan = desiredFrontTile.defenders.army.cannons;
         const breakNeed = 2 * targetInf + targetCan + 1;
-
         const holdHorizon = desiredFrontId <= MIDDLE_TILE_ID ? 4 : 3;
-        const holdNeed = calcDefenseBuyNeed(
-            state,
-            bot,
-            player,
-            desiredFrontId,
-            holdHorizon,
-            desiredFrontId <= MIDDLE_TILE_ID,
-            targetCan,
-        );
-        const rearDefNeed = calcDefenseBuyNeed(state, bot, player, ownedFrontId, 3, false);
-
-        const breakMissing = Math.max(0, breakNeed - totalBotInfRear);
-        neededInf = Math.max(holdNeed, breakMissing, rearDefNeed);
+        const hold = calcDefenseBuyNeed(state, bot, player, desiredFrontId, holdHorizon,
+            desiredFrontId <= MIDDLE_TILE_ID, targetCan);
+        const rearDef = calcDefenseBuyNeed(state, bot, player, ownedFrontId, 3, false);
+        // Захватываем, только если сможем и пробить, и удержать против контратаки.
+        const holdAfter = garrisonToHoldNow(state, bot, player, desiredFrontId);
+        const captureThreshold = breakNeed + holdAfter;
+        const breakMissing = Math.max(0, captureThreshold - totalBotInfRear);
+        neededInf = Math.max(hold.need, breakMissing, rearDef.need);
+        earlyGap = Math.max(hold.earlyGap, rearDef.earlyGap);
     } else {
-        // Обычная защита desiredFrontId (или завершение его захвата, если он нейтральный)
         const horizon = desiredFrontId <= MIDDLE_TILE_ID ? 4 : 3;
-        neededInf = calcDefenseBuyNeed(
-            state,
-            bot,
-            player,
-            desiredFrontId,
-            horizon,
-            desiredFrontId <= MIDDLE_TILE_ID,
-        );
+        const def = calcDefenseBuyNeed(state, bot, player, desiredFrontId, horizon,
+            desiredFrontId <= MIDDLE_TILE_ID);
+        neededInf = def.need;
+        earlyGap = def.earlyGap;
         if (desiredFrontTile && desiredFrontTile.owner !== bot && totalBotInfRear === 0) {
             neededInf = Math.max(neededInf, 1);
         }
     }
 
-    const buyInf = Math.min(Math.floor(bot.treasury), Math.max(0, neededInf));
-    if (buyInf > 0) {
-        orders.push({ type: 4, owner: bot, infantry: buyInf, cannons: 0 });
+    // «Ценой всего»: пока ценный центр наш, но не покрывает угрозу игрока,
+    // покупаем пехоту на всю казну (без инвестиций), пока гарнизон не вырастет.
+    if (contestMiddle && centerIsBot && middleTile) {
+        const threat = playerReachableThreat(state, player, MIDDLE_TILE_ID, 4);
+        const requiredGarrison = Math.ceil(threat.inf / 2) + threat.can + 1;
+        if (middleTile.defenders.army.infantry < requiredGarrison) {
+            neededInf = Math.floor(bot.treasury);
+            earlyGap = Math.max(earlyGap, 1);
+        }
     }
+    // Если фронт падёт раньше прихода подкреплений — тоже покупаем всё.
+    if (earlyGap > 0) neededInf = Math.max(neededInf, Math.floor(bot.treasury));
 
-    // Всё, что не потрачено на защиту, инвестируем в контролируемые целевые тайлы
+    const buyInf = Math.min(Math.floor(bot.treasury), Math.max(0, neededInf));
+    if (buyInf > 0) orders.push({ type: 4, owner: bot, infantry: buyInf, cannons: 0 });
+
     const investAmount = round3Down(bot.treasury - buyInf);
     const investTiles: Tile[] = [];
     for (let id = 4; id <= capId; id++) {
         const t = state.tiles[id];
         if (!t) continue;
-        if (t.owner === bot || (state.turn <= 2 && t.owner !== player)) {
-            investTiles.push(t);
-        }
+        if (t.owner === bot || (state.turn <= 2 && t.owner !== player)) investTiles.push(t);
     }
-    if (contestMiddle && middleTile && middleTile.owner === bot) {
+    // Не вкладываемся в центр, который вот-вот падёт (не дарим экономику врагу).
+    if (contestMiddle && middleTile && middleTile.owner === bot && earlyGap === 0) {
         investTiles.push(middleTile);
     }
-    if (investTiles.length === 0) {
-        for (const t of bot.tiles) investTiles.push(t);
-    }
-
+    if (investTiles.length === 0) for (const t of bot.tiles) investTiles.push(t);
     if (investAmount > 0 && investTiles.length > 0) {
         orders.push({ type: 1, owner: bot, investments: investAmount, tiles: investTiles });
     }
 
-    // Передвижение войск к desiredFrontId:
-    // тылы всегда подтягиваются вперёд, а шаг в занятый врагом desiredFrontId делается только при гарантированном прорыве
     for (const tile of state.tiles) {
         if (tile.owner !== bot) continue;
         if (tile.id <= desiredFrontId) continue;
-
         const inf = tile.defenders.army.infantry;
         const can = tile.defenders.army.cannons;
         if (inf <= 0 && can <= 0) continue;
-
         const nextTile = state.tiles[tile.id - 1];
         if (!nextTile || !tile.neighbours.includes(nextTile)) continue;
-
         if (nextTile.id === desiredFrontId && nextTile.owner === player) {
             const eInf = nextTile.defenders.army.infantry;
             const eCan = nextTile.defenders.army.cannons;
-            if (inf <= 2 * eInf + eCan) continue;
+            const holdAfter = garrisonToHoldNow(state, bot, player, desiredFrontId);
+            if (inf <= 2 * eInf + eCan + holdAfter) continue; // пробить И удержать, иначе ждём
         }
-
-        orders.push({
-            type: 6,
-            owner: bot,
-            from: tile,
-            to: nextTile,
-            infantry: inf,
-            cannons: can,
-        });
+        orders.push({ type: 6, owner: bot, from: tile, to: nextTile, infantry: inf, cannons: can });
     }
 
     return orders;
 }
-
 
 function buildEasyBotOrders(
     state: GameState,
@@ -2881,12 +2891,12 @@ afkBtn.addEventListener('click', async () => {
         });
         if (r.ok) { isAfk = next; renderAfk(); }
         else {
-            let msg = `Ошибка ${r.status}`;
-            try { const j = await r.json() as { error?: string }; if (j.error) msg = j.error; } catch { /* */ }
+            let msg = t('err.http', { status: r.status });
+            try { const j = await r.json() as { error?: string }; if (j.error) msg = localizeServerMessage(j.error); } catch { /* */ }
             mapStatus.textContent = msg;
         }
     } catch (err) {
-        mapStatus.textContent = 'Ошибка сети: ' + (err instanceof Error ? err.message : String(err));
+        mapStatus.textContent = t('err.network', { msg: err instanceof Error ? err.message : String(err) });
     }
 });
 
@@ -2913,12 +2923,12 @@ async function fetchWhoami(): Promise<WhoamiResponse | null> {
 async function fetchStateRaw(): Promise<SerializedGameState | null> {
     try {
         const r = await fetch(`/lobby/${encodeURIComponent(CODE!)}/state`);
-        if (!r.ok) { mapStatus.textContent = `Не удалось получить состояние: ${r.status}`; return null; }
+        if (!r.ok) { mapStatus.textContent = t('state.fetchFailed', { status: r.status }); return null; }
         const j = await r.json();
         const serialized = (j && typeof j === 'object' && 'state' in j) ? j.state : j;
         return serialized as SerializedGameState;
     } catch (err) {
-        mapStatus.textContent = 'Ошибка получения состояния: ' + (err instanceof Error ? err.message : String(err));
+        mapStatus.textContent = t('state.fetchError', { msg: err instanceof Error ? err.message : String(err) });
         return null;
     }
 }
@@ -2935,11 +2945,11 @@ async function fetchMap(version: number): Promise<void> {
     try {
         const url = `/lobby/${encodeURIComponent(CODE!)}/map?v=${version}`;
         const r = await fetch(url);
-        if (!r.ok) { mapStatus.textContent = `Не удалось скачать карту: ${r.status}`; return; }
+        if (!r.ok) { mapStatus.textContent = t('map.downloadFailed', { status: r.status }); return; }
         const blob = await r.blob();
         await mapView.loadFromBlob(blob);
     } catch (err) {
-        mapStatus.textContent = 'Ошибка скачивания карты: ' + (err instanceof Error ? err.message : String(err));
+        mapStatus.textContent = t('map.downloadError', { msg: err instanceof Error ? err.message : String(err) });
     }
 }
 
@@ -2975,12 +2985,12 @@ async function bootstrapTutorial(): Promise<void> {
     updateTutorialBackground(0);
 	
 	
-    backToMainEl.textContent = 'Выйти';
+    backToMainEl.textContent = t('game.exit');
 
-    myUsername = (await fetchMe()) ?? 'Игрок';
+    myUsername = (await fetchMe()) ?? t('game.player');
     youAreHost = true;
     yourCountryIdx = 0;
-    lastParticipants = [myUsername, 'Бот'];
+    lastParticipants = [myUsername, t('game.bot')];
     lastHost = myUsername;
     lastAfk = new Set();
     isAfk = false;
@@ -2988,19 +2998,19 @@ async function bootstrapTutorial(): Promise<void> {
     try {
         const r = await fetch('/1v1.spielmap');
         if (!r.ok) {
-            mapStatus.textContent = `Не удалось скачать карту: ${r.status}`;
+            mapStatus.textContent = t('map.downloadFailed', { status: r.status });
             return;
         }
         const blob = await r.blob();
         await mapView.loadFromBlob(blob);
     } catch (err) {
-        mapStatus.textContent = 'Ошибка скачивания карты: ' + (err instanceof Error ? err.message : String(err));
-        return;
+        mapStatus.textContent = t('map.downloadError', { msg: err instanceof Error ? err.message : String(err) });
+		return;
     }
 
     const info = mapView.loadedMapData?.info;
     if (!info) {
-        mapStatus.textContent = 'Не удалось прочитать данные карты';
+        mapStatus.textContent = t('map.readFailed');
         return;
     }
 

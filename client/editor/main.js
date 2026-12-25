@@ -4,6 +4,8 @@ import { redrawPoints, fitToScreen, renderEditor } from './rendering.js';
 import { exportVoronoi } from './export.js';
 import { generateUniqueColors, computeVoronoiNeighbours } from './utils.js';
 
+import { t, initClientI18n, onLangChange } from '../../shared/i18n/i18n';
+
 // DOM
 const fileInput = document.getElementById('file');
 const preview = document.getElementById('preview');
@@ -53,6 +55,8 @@ const economyInput = document.getElementById('economy-input');
 const economyOk = document.getElementById('economy-ok');
 const economyCancel = document.getElementById('economy-cancel');
 
+initClientI18n();
+
 initInteractions(viewport, preview, overlay);
 
 export function updateButtons() {
@@ -96,7 +100,7 @@ function updateCursor() {
 
 function enterEditorMode() {
     if (!preview.naturalWidth || state.points.length < 2) {
-        alert('Загрузите изображение и поставьте минимум 2 точки.');
+        alert(t('editor.loadImageAlert'));
         return;
     }
     state.liveStrokePoints = [];
@@ -247,7 +251,7 @@ function openEconomyModal(tileIndex) {
     if (!state.economies) {
         state.economies = new Array(state.points.length).fill(DEFAULT_ECONOMY);
     }
-    economyTitle.textContent = `Экономика провинции #${tileIndex}`;
+    economyTitle.textContent = t('editor.economyTitle', { id: tileIndex });
     economyInput.value = String(state.economies[tileIndex] ?? DEFAULT_ECONOMY);
     economyModal.hidden = false;
     economyInput.focus();
@@ -305,7 +309,7 @@ function refreshNeighboursPanel() {
 
     const sel = state.selectedTileIndex;
     if (sel < 0) {
-        neighboursHint.textContent = 'Кликните провинцию, чтобы увидеть её соседей.';
+        neighboursHint.textContent = t('editor.neighboursHintEmpty');
         neighboursHint.hidden = false;
         neighboursContent.hidden = true;
         return;
@@ -316,19 +320,19 @@ function refreshNeighboursPanel() {
     const list = neighbours[sel] ?? [];
 
     if (state.editingNeighboursMode) {
-        neighboursHint.textContent = `Кликните провинцию, чтобы добавить/удалить соседство с #${sel}.`;
+        neighboursHint.textContent = t('editor.neighboursHintEdit', { id: sel });
         neighboursHint.hidden = false;
     } else {
         neighboursHint.hidden = true;
     }
     neighboursContent.hidden = false;
 
-    neighboursSelectedLabel.textContent = `Провинция #${sel} · соседей: ${list.length}`;
+    neighboursSelectedLabel.textContent = t('editor.neighboursSelected', { id: sel, count: list.length });
 
     neighboursList.innerHTML = '';
     if (list.length === 0) {
         const li = document.createElement('li');
-        li.textContent = 'Нет соседей';
+        li.textContent = t('editor.noNeighbours');
         li.style.opacity = '0.6';
         li.style.fontStyle = 'italic';
         neighboursList.appendChild(li);
@@ -341,7 +345,7 @@ function refreshNeighboursPanel() {
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.textContent = '×';
-            btn.title = 'Удалить соседство';
+            btn.title = t('editor.removeNeighbour');
             btn.addEventListener('click', () => {
                 ensureCustomNeighbours();
                 toggleNeighbour(sel, n);
@@ -352,7 +356,7 @@ function refreshNeighboursPanel() {
     }
 
     neighboursToggleEdit.classList.toggle('active', state.editingNeighboursMode);
-    neighboursToggleEdit.textContent = state.editingNeighboursMode ? 'Готово' : 'Изменить соседство';
+    neighboursToggleEdit.textContent = state.editingNeighboursMode ? t('editor.done') : t('editor.editNeighbourhood');
 }
 
 neighboursToggleEdit.addEventListener('click', () => {
@@ -399,3 +403,10 @@ export function onNeighboursTileClick(tileIdx) {
 download.disabled = true;
 updateCursor();
 updatePanelsVisibility();
+
+onLangChange(() => {
+	refreshNeighboursPanel();
+	if (!economyModal.hidden && economyTargetTile >= 0) {
+		economyTitle.textContent = t('editor.economyTitle', { id: economyTargetTile });
+	}
+});

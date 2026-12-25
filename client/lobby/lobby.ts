@@ -6,6 +6,8 @@ import {
   INITIAL_ECONOMY,
   INITIAL_TREASURY,
 } from '../../shared/game';
+import { t, initClientI18n, onLangChange, localizeServerMessage } from '../../shared/i18n/i18n';
+
 
 const LOBBY_CODE: string | null =
     new URLSearchParams(location.search).get('code') ||
@@ -36,6 +38,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const mapView = new MapView(viewport);
     mapView.onStatus(text => { mapStatus.textContent = text; });
+	initClientI18n();
+	onLangChange(() => { renderParticipants(); renderStartButton(); });
+
 
     // ================== Состояние лобби (клиентская копия) ==================
     let myUsername: string | null = null;
@@ -85,7 +90,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (myUsername == null || !lastParticipants.length) {
     startGameBtn.style.display = '';
     startGameBtn.disabled = true;
-    startGameBtn.textContent = 'Начать игру';
+    startGameBtn.textContent = t('lobby.start');
     startGameBtn.title = '';
     return;
   }
@@ -98,21 +103,21 @@ document.addEventListener('DOMContentLoaded', () => {
   const info = mapView.loadedMapData?.info;
   if (!info) {
     startGameBtn.disabled = true;
-    startGameBtn.textContent = 'Начать игру';
-    startGameBtn.title = 'Сначала загрузите карту';
+    startGameBtn.textContent = t('lobby.start');
+    startGameBtn.title = t('lobby.needMap');
     return;
   }
 
   const missing = lastParticipants.filter(u => !countriesByUser.has(u));
   if (missing.length > 0) {
     startGameBtn.disabled = true;
-    startGameBtn.textContent = 'Начать игру';
-    startGameBtn.title = `Ждём выбора стран: ${missing.join(', ')}`;
+    startGameBtn.textContent = t('lobby.start');
+    startGameBtn.title = t('lobby.waitingCountries', { names: missing.join(', ') });
     return;
   }
 
   startGameBtn.disabled = false;
-  startGameBtn.textContent = 'Начать игру';
+  startGameBtn.textContent = t('lobby.start');
   startGameBtn.title = '';
 }
 
@@ -124,11 +129,11 @@ document.addEventListener('DOMContentLoaded', () => {
     // ================== Скачивание карты из лобби ==================
     async function downloadAndApplyMap(version: number): Promise<void> {
         if (!LOBBY_CODE) return;
-        mapStatus.textContent = 'Загрузка карты из лобби...';
+        mapStatus.textContent = t('lobby.downloadingMap');
         try {
             const r = await fetch(`/lobby/${encodeURIComponent(LOBBY_CODE)}/map?v=${version}`);
             if (!r.ok) {
-                mapStatus.textContent = `Не удалось скачать карту: ${r.status}`;
+                mapStatus.textContent = t('map.downloadFailed', { status: r.status });
                 return;
             }
             const blob = await r.blob();
@@ -139,7 +144,7 @@ document.addEventListener('DOMContentLoaded', () => {
 			renderStartButton();
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            mapStatus.textContent = 'Ошибка скачивания: ' + msg;
+            mapStatus.textContent = t('lobby.downloadError', { msg });
         }		
     }
 
@@ -153,21 +158,19 @@ document.addEventListener('DOMContentLoaded', () => {
                 body: JSON.stringify({ tileId }),
             });
             if (!r.ok) {
-                let msg = `Ошибка ${r.status}`;
+                let msg = t('err.http', { status: r.status });
                 try {
                     const j = await r.json() as { error?: string };
-                    if (j && j.error) msg = j.error;
+                    if (j && j.error) msg = localizeServerMessage(j.error);
                 } catch { /* нет тела */ }
                 mapStatus.textContent = msg;
                 return;
             }
             const j = await r.json() as { success: boolean; tileId: number | null };
-            mapStatus.textContent = j.tileId != null
-                ? `Выбрана страна #${j.tileId}`
-                : 'Выбор страны снят';
+            mapStatus.textContent = j.tileId != null ? t('lobby.countrySelected', { id: j.tileId }) : t('lobby.countryCleared');
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            mapStatus.textContent = 'Ошибка сети: ' + msg;
+            mapStatus.textContent = t('err.network', { msg });
         }
     }
 
@@ -337,12 +340,12 @@ document.addEventListener('DOMContentLoaded', () => {
 	  	});
 	  } catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
-		mapStatus.textContent = 'Ошибка построения состояния: ' + msg;
+		mapStatus.textContent = t('lobby.stateBuildError', { msg });
 		return;
 	  }
 
 	  startGameBtn.disabled = true;
-	  startGameBtn.textContent = 'Запуск...';
+	  startGameBtn.textContent = t('lobby.starting');
 
 	  try {
 		const r = await fetch(`/lobby/${encodeURIComponent(LOBBY_CODE)}/start`, {
@@ -351,21 +354,21 @@ document.addEventListener('DOMContentLoaded', () => {
 		  body: JSON.stringify({ state: toJSON(state) }),
 		});
 		if (!r.ok) {
-		  let msg = `Ошибка ${r.status}`;
+		  let msg = t('err.http', { status: r.status });
 		  try {
 			const j = await r.json() as { error?: string };
-			if (j && j.error) msg = j.error;
+			if (j && j.error) msg = localizeServerMessage(j.error);
 		  } catch { /* нет тела */ }
 		  mapStatus.textContent = msg;
 		  startGameBtn.disabled = false;
-		  startGameBtn.textContent = 'Начать игру';
+		  startGameBtn.textContent = t('lobby.start');
 		}
 		// При успехе ждём gameStart по SSE.
 	  } catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
-		mapStatus.textContent = 'Ошибка сети: ' + msg;
+		mapStatus.textContent = t('err.network', { msg });
 		startGameBtn.disabled = false;
-		startGameBtn.textContent = 'Начать игру';
+		startGameBtn.textContent = t('lobby.start');
 	  }
 	});
 
@@ -378,12 +381,12 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!file) return;
 
         if (!file.name.toLowerCase().endsWith('.spielmap')) {
-            mapStatus.textContent = 'Ошибка: файл должен иметь расширение .spielmap';
+            mapStatus.textContent = t('lobby.badExtension');
             mapFileInput.value = '';
             return;
         }
 
-        mapStatus.textContent = 'Отправка карты в лобби...';
+        mapStatus.textContent = t('lobby.uploadingMap');
         try {
             const r = await fetch(
                 `/lobby/${encodeURIComponent(LOBBY_CODE)}/map`,
@@ -394,16 +397,16 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             );
             if (!r.ok) {
-                let msg = `Ошибка ${r.status}`;
+                let msg = t('err.http', { status: r.status });
                 try {
                     const j = await r.json() as { error?: string };
-                    if (j && j.error) msg = j.error;
+                    if (j && j.error) msg = localizeServerMessage(j.error);
                 } catch { /* нет тела */ }
                 mapStatus.textContent = msg;
             }
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            mapStatus.textContent = 'Ошибка сети: ' + msg;
+            mapStatus.textContent = t('err.network', { msg });
         } finally {
             mapFileInput.value = '';
         }

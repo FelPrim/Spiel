@@ -1,6 +1,7 @@
 // client/shared/mapview.ts
 import JSZip from 'jszip';
 import { attachHoverRaise, createArrowOverlay, resetHoverLayer, setArrowCamera } from '../game/arrow';
+import { t } from '../../shared/i18n/i18n';
 
 export interface Bounds {
     x: number; y: number; w: number; h: number;
@@ -181,24 +182,24 @@ export class MapView {
     // ==================== Публичный API ====================
 
     async loadFromBlob(blob: Blob): Promise<{ W: number; H: number; info: MapInfo }> {
-        this._status('Обработка карты...');
+        this._status(t('map.processing'));
         try {
             const zip = await JSZip.loadAsync(blob);
             const mapEntryName = Object.keys(zip.files).find(n => n.startsWith('map.'));
-            if (!mapEntryName) throw new Error('В архиве не найден файл карты (map.*)');
+            if (!mapEntryName) throw new Error(t('map.errNoMapFile'));
 
             const mapEntry = zip.file(mapEntryName);
-            if (!mapEntry) throw new Error('Не удалось прочитать файл карты из архива');
+            if (!mapEntry) throw new Error(t('map.errReadMap'));
             const mapBlob = await mapEntry.async('blob');
             const mapUrl = URL.createObjectURL(mapBlob);
 
             const voronojEntry = zip.file('voronoj.png');
-            if (!voronojEntry) throw new Error('В архиве не найден файл voronoj.png');
+            if (!voronojEntry) throw new Error(t('map.errNoVoronoj'));
             const voronojBlob = await voronojEntry.async('blob');
             const voronojUrl = URL.createObjectURL(voronojBlob);
 
             const infoEntry = zip.file('info.json');
-            if (!infoEntry) throw new Error('В архиве не найден файл info.json');
+            if (!infoEntry) throw new Error(t('map.errNoInfo'));
             const infoText = await infoEntry.async('text');
             const info = JSON.parse(infoText) as MapInfo;
 
@@ -206,7 +207,7 @@ export class MapView {
             voronojImg.src = voronojUrl;
             await new Promise<void>((resolve, reject) => {
                 voronojImg.onload = () => resolve();
-                voronojImg.onerror = () => reject(new Error('Не удалось загрузить voronoj.png'));
+                voronojImg.onerror = () => reject(new Error(t('map.errLoadVoronoj')));
             });
             URL.revokeObjectURL(voronojUrl);
 
@@ -214,7 +215,7 @@ export class MapView {
             const W = voronojCanvas.width = voronojImg.naturalWidth;
             const H = voronojCanvas.height = voronojImg.naturalHeight;
             const vctx = voronojCanvas.getContext('2d', { willReadFrequently: true });
-            if (!vctx) throw new Error('Не удалось получить 2D-контекст для voronoj');
+            if (!vctx) throw new Error(t('map.errCtxVoronoj'));
             vctx.drawImage(voronojImg, 0, 0);
 
             const imageData = vctx.getImageData(0, 0, W, H);
@@ -252,7 +253,7 @@ export class MapView {
             overlayCanvas.style.top = '0'; overlayCanvas.style.left = '0';
             overlayCanvas.style.pointerEvents = 'none';
             const overlayCtx = overlayCanvas.getContext('2d');
-            if (!overlayCtx) throw new Error('Не удалось получить 2D-контекст для overlay');
+            if (!overlayCtx) throw new Error(t('map.errCtxOverlay'));
 
             const overlayImageData = overlayCtx.createImageData(W, H);
             const odata = overlayImageData.data;
@@ -290,7 +291,7 @@ export class MapView {
             countryOverlayCanvas.style.top = '0'; countryOverlayCanvas.style.left = '0';
             countryOverlayCanvas.style.pointerEvents = 'none';
             const countryOverlayCtx = countryOverlayCanvas.getContext('2d');
-            if (!countryOverlayCtx) throw new Error('Не удалось получить 2D-контекст для country overlay');
+            if (!countryOverlayCtx) throw new Error(t('map.errCtxCountry'));
 
 			const labelOverlayDiv = document.createElement('div');
 			labelOverlayDiv.id = 'map-label-overlay';
@@ -305,7 +306,7 @@ export class MapView {
             highlightOverlayCanvas.style.top = '0'; highlightOverlayCanvas.style.left = '0';
             highlightOverlayCanvas.style.pointerEvents = 'none';
             const highlightOverlayCtx = highlightOverlayCanvas.getContext('2d');
-            if (!highlightOverlayCtx) throw new Error('Не удалось получить 2D-контекст для highlight overlay');
+            if (!highlightOverlayCtx) throw new Error(t('map.errCtxHighlight'));
 
             this.mapDisplay.innerHTML = '';
 			// Старые текстовые оверлеи предыдущей карты обязательно удаляем,
@@ -314,7 +315,7 @@ export class MapView {
 
 			const img = document.createElement('img');
 			img.src = mapUrl;
-			img.alt = 'Загруженная карта';
+			img.alt = t('map.loadedAlt');
 			img.id = 'loaded-map-image';
 			img.draggable = false;
 
@@ -346,12 +347,12 @@ export class MapView {
 
             this.fitToScreen();
             this.updateCursor();
-            this._status(`Карта загружена: ${mapEntryName}`);
+            this._status(t('map.loaded', { name: mapEntryName }));
             return { W, H, info };
         } catch (err) {
             console.error(err);
             const msg = err instanceof Error ? err.message : String(err);
-            this._status('Ошибка обработки карты: ' + msg);
+            this._status(t('map.processError', { msg }));
             throw err;
         }
     }
@@ -777,15 +778,13 @@ export class MapView {
         const colorAtClick = voronojData32[y * W + x];
         const index = info.colors.indexOf(colorAtClick);
         if (index === -1) {
-            this._status(
-                `Цвет 0x${colorAtClick.toString(16).padStart(6, '0')} не найден. Координаты: ${x},${y}`
-            );
+            this._status(t('map.colorNotFound', { color: colorAtClick.toString(16).padStart(6, '0'), x, y }));
             return;
         }
 
         // Внешнее выделение — MapView не трогает подсветку.
         if (this._externalSelection) {
-            this._status(`Провинция ID: ${index}`);
+            this._status(t('map.provinceId', { id: index }));
             this._emitTileClick(index);
             return;
         }
@@ -793,7 +792,7 @@ export class MapView {
         if (this.loadedMapData.selectedIndex === index) {
             setSelection(null);
             this.loadedMapData.selectedIndex = -1;
-            this._status(`Выделение снято (ID: ${index})`);
+            this._status(t('map.selectionCleared', { id: index }));
             this._emitTileClick(null);
             return;
         }
@@ -803,7 +802,7 @@ export class MapView {
 
         setSelection(indices);
         this.loadedMapData.selectedIndex = index;
-        this._status(`Провинция ID: ${index}`);
+        this._status(t('map.provinceId', { id: index }));
         this._emitTileClick(index);
     }
 
