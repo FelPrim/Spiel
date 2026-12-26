@@ -288,6 +288,9 @@
 
 "end.reviewTurns": "Посмотреть последний ход",
 "end.backToResults": "Итоги партии",
-"game.readyOver": "Партия завершена"
+"game.readyOver": "Партия завершена",
+
+"srv.badUsername": "Некорректное имя пользователя",
+"srv.requestTooBig": "Слишком большой запрос"
 
 }

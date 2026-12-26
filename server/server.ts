@@ -6,7 +6,7 @@
 
 import { randomBytes } from "crypto";
 import { file } from "bun";
-import { readFileSync, existsSync, writeFileSync } from "fs";
+import { readFileSync, existsSync, writeFileSync, renameSync } from "fs";
 import { dirname, join, resolve } from "path";
 
 import type {
@@ -135,17 +135,29 @@ type RenameBody = { tileId?: unknown; name?: unknown };
 // ======================= Пользователи =======================
 
 function loadUsers(): UsersMap {
-  try {
-    if (!existsSync(USERS_FILE)) return {};
-    const data = readFileSync(USERS_FILE, "utf8");
-    return JSON.parse(data) as UsersMap;
-  } catch {
-    return {};
-  }
+	if (!existsSync(USERS_FILE)) return Object.create(null) as UsersMap;
+	let data: string;
+	try {
+		data = readFileSync(USERS_FILE, "utf8");
+	} catch {
+		return Object.create(null) as UsersMap;
+	}
+	try {
+		// Null-прототип: "__proto__" и "constructor" становятся обычными ключами.
+		return Object.assign(Object.create(null) as UsersMap, JSON.parse(data));
+	} catch (err) {
+		// НЕ возвращаем {} молча — иначе следующий saveUsers затрёт всю базу.
+		const backup = `${USERS_FILE}.corrupt-${Date.now()}`;
+		try { renameSync(USERS_FILE, backup); } catch { /* ignore */ }
+		console.error(`users.json повреждён, сохранён как ${backup}`, err);
+		return Object.create(null) as UsersMap;
+	}
 }
 
 function saveUsers(users: UsersMap): void {
-  writeFileSync(USERS_FILE, JSON.stringify(users, null, 2));
+	const tmp = `${USERS_FILE}.tmp`;
+	writeFileSync(tmp, JSON.stringify(users, null, 2), { mode: 0o600 });
+	renameSync(tmp, USERS_FILE);   // атомарная подмена
 }
 
 // ======================= Лобби =======================
@@ -544,6 +556,25 @@ async function requireAuth(req: Request): Promise<SessionData | null> {
   return session;
 }
 
+const MAX_USERNAME_LEN = 32;
+const MAX_AUTH_BYTES = 4 * 1024;
+
+function normalizeUsername(raw: string): string | null {
+	const name = raw.trim();
+	if (name.length === 0 || name.length > MAX_USERNAME_LEN) return null;
+	// eslint-disable-next-line no-control-regex
+	if (/[\u0000-\u001f\u007f]/.test(name)) return null;
+	return name;
+}
+
+let usersLock: Promise<unknown> = Promise.resolve();
+function withUsersLock<T>(fn: () => Promise<T>): Promise<T> {
+	const run = usersLock.then(fn, fn);
+	usersLock = run.catch(() => {});
+	return run;
+}
+
+
 // ======================= Роутер =======================
 
 async function handleRequest(req: Request): Promise<Response> {
@@ -606,15 +637,24 @@ async function handleRequest(req: Request): Promise<Response> {
 
   // ---------- POST /auth ----------
   if (method === "POST" && pathname === "/auth") {
-    const body = (await parseBody(req)) as AuthBody;
-    const username = body.username;
-    const password = body.password;
+    const declared = Number(req.headers.get("content-length") || 0);
+	if (declared && declared > MAX_AUTH_BYTES) {
+		return json({ error: "Слишком большой запрос" }, 413);
+	}
+	const body = (await parseBody(req)) as AuthBody;
+	if (typeof body.username !== "string" || typeof body.password !== "string" || !body.password) {
+		return json({ error: "Заполните все поля" }, 400);
+	}
+	const username = normalizeUsername(body.username);
+	if (!username) return json({ error: "Некорректное имя пользователя" }, 400);
+	const password = body.password;
 
     if (typeof username !== "string" || typeof password !== "string"
         || !username || !password) {
       return json({ error: "Заполните все поля" }, 400);
     }
 
+return withUsersLock(async () => {
     const users = loadUsers();
 
     const existing = users[username];
@@ -645,6 +685,7 @@ async function handleRequest(req: Request): Promise<Response> {
         { "Set-Cookie": await sessionCookie({ user: { username } }) },
       );
     }
+});
   }
 
   // ---------- GET /me ----------

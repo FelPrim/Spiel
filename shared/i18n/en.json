@@ -289,7 +289,10 @@
 
 "end.reviewTurns": "View the last turn",
 "end.backToResults": "Game results",
-"game.readyOver": "Game over"
+"game.readyOver": "Game over",
+
+"srv.badUsername": "Invalid username",
+"srv.requestTooBig": "Request is too large"
 
 
 }
