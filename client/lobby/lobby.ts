@@ -7,7 +7,7 @@ import {
   INITIAL_TREASURY,
 } from '../../shared/game';
 import { t, initClientI18n, onLangChange, localizeServerMessage } from '../../shared/i18n/i18n';
-
+import { initMapGallery } from './mapgallery';
 
 const LOBBY_CODE: string | null =
     new URLSearchParams(location.search).get('code') ||
@@ -38,8 +38,53 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const mapView = new MapView(viewport);
     mapView.onStatus(text => { mapStatus.textContent = text; });
-	initClientI18n();
-	onLangChange(() => { renderParticipants(); renderStartButton(); });
+	 initClientI18n();
+
+ // Кнопка галереи серверных карт — права те же, что у «Загрузить карту».
+ initMapGallery({
+     code: LOBBY_CODE ?? '',
+     anchor: loadMapBtn,
+     onStatus: (text) => { mapStatus.textContent = text; },
+ });
+
+ // Переключатель подписей экономик (по умолчанию включён).
+ let showEconomies = true;
+ const economyToggleBtn = document.createElement('button');
+ economyToggleBtn.type = 'button';
+ economyToggleBtn.id = 'economy-toggle';
+ economyToggleBtn.textContent = '₵';
+ economyToggleBtn.classList.add('active');
+ pickCountryBtn.after(economyToggleBtn);
+
+ function renderLobbyEconomies(): void {
+     const info = mapView.loadedMapData?.info;
+     if (!info) return;
+     const byTile = new Map<number, { value: number }>();
+     if (showEconomies) {
+         const n = typeof info.tilecount === 'number' ? info.tilecount : info.colors.length;
+         const eco = info.economies;
+         for (let i = 0; i < n; i++) {
+             const v = Array.isArray(eco) && typeof eco[i] === 'number' ? eco[i]! : INITIAL_ECONOMY;
+             byTile.set(i, { value: Math.round(v) });
+         }
+     }
+     mapView.setEconomies(byTile);
+ }
+
+ economyToggleBtn.addEventListener('click', () => {
+     showEconomies = !showEconomies;
+     economyToggleBtn.classList.toggle('active', showEconomies);
+     renderLobbyEconomies();
+ });
+
+ function syncEconomyToggleLabel(): void {
+     economyToggleBtn.title = t('lobby.economiesToggle');
+     economyToggleBtn.setAttribute('aria-label', t('lobby.economiesToggle'));
+     economyToggleBtn.setAttribute('aria-pressed', String(showEconomies));
+ }
+ syncEconomyToggleLabel();
+
+ onLangChange(() => { renderParticipants(); renderStartButton(); syncEconomyToggleLabel(); });
 
 
     // ================== Состояние лобби (клиентская копия) ==================
@@ -142,6 +187,7 @@ document.addEventListener('DOMContentLoaded', () => {
             repaintCountries();
             renderParticipants();
 			renderStartButton();
+            renderLobbyEconomies();
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             mapStatus.textContent = t('lobby.downloadError', { msg });

@@ -292,7 +292,38 @@
 "game.readyOver": "Game over",
 
 "srv.badUsername": "Invalid username",
-"srv.requestTooBig": "Request is too large"
+"srv.requestTooBig": "Request is too large",
+
+"unit.kb": "KB",
+"unit.mb": "MB",
+"lobby.serverMaps": "Server maps",
+"lobby.economiesToggle": "Show province economies",
+"lobby.galleryTitle": "Maps on the server",
+"lobby.gallerySearch": "Search by name…",
+"lobby.gallerySort": "Sort",
+"lobby.gallerySortName": "By name",
+"lobby.gallerySortTiles": "By provinces",
+"lobby.gallerySortSize": "By size",
+"lobby.galleryRefresh": "Refresh list",
+"lobby.galleryClose": "Close",
+"lobby.galleryRetry": "Retry",
+"lobby.galleryLoading": "Loading map list…",
+"lobby.galleryError": "Could not load the map list",
+"lobby.galleryEmpty": "There are no maps in data/maps yet.",
+"lobby.galleryEmptyHint": "Put .spielmap files into data/maps on the server and press “Refresh list”.",
+"lobby.galleryNoMatch": "Nothing matches your search",
+"lobby.galleryCount": "{n} maps",
+"lobby.galleryTiles": "{n} prov.",
+"lobby.galleryWorld": "Σ {n}",
+"lobby.galleryPreviewAlt": "Preview of map {name}",
+"lobby.galleryNoPreview": "no preview",
+"lobby.galleryNothingSelected": "Pick a map from the list",
+"lobby.gallerySelected": "Selected: {name}",
+"lobby.galleryApply": "Use this map",
+"lobby.galleryApplying": "Applying…",
+"lobby.galleryApplied": "Map “{name}” loaded into the lobby",
+"srv.mapNotFoundOnServer": "Map not found on the server",
+"srv.mapReadFailed": "Failed to read the map file"
 
 
 }

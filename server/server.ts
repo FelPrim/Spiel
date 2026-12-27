@@ -6,7 +6,8 @@
 
 import { randomBytes } from "crypto";
 import { file } from "bun";
-import { readFileSync, existsSync, writeFileSync, renameSync } from "fs";
+import { readFileSync, existsSync, writeFileSync, renameSync, readdirSync, statSync } from "fs";
+import JSZip from "jszip";
 import { dirname, join, resolve } from "path";
 
 import type {
@@ -14,7 +15,8 @@ import type {
   HistoryEntry,
   HistoryResponse,
   WhoamiResponse,
-  StandingEntry, StandingsResponse
+  StandingEntry, StandingsResponse,
+  MapListEntry, MapListResponse
 } from "../shared/protocol";
 import type {
   SerializedGameState,
@@ -282,6 +284,118 @@ function broadcastCountries(lobby: Lobby): void {
     countries: Array.from(lobby.countriesByUser),
   });
 }
+
+
+
+// ======================= Карты на сервере =======================
+const MAPS_DIR = join(DATA_DIR, "maps");
+const MAX_SERVER_MAP_BYTES = 20 * 1024 * 1024;
+const PREVIEW_CACHE_MAX = 24;
+const PREVIEW_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+
+interface ServerMapMeta {
+	mtimeMs: number;
+	tiles: number | null;
+	world: number | null;
+}
+const mapMetaCache = new Map<string, ServerMapMeta>();
+const mapPreviewCache = new Map<string, { mtimeMs: number; buf: ArrayBuffer; mime: string }>();
+
+function imageMime(entryName: string): string {
+	const ext = entryName.slice(entryName.lastIndexOf(".") + 1).toLowerCase();
+	switch (ext) {
+		case "png": return "image/png";
+		case "jpg": case "jpeg": return "image/jpeg";
+		case "webp": return "image/webp";
+		case "gif": return "image/gif";
+		case "bmp": return "image/bmp";
+		case "avif": return "image/avif";
+		default: return "application/octet-stream";
+	}
+}
+
+interface MapFile { fname: string; name: string; bytes: number; mtimeMs: number; }
+
+/** Только реальные файлы каталога — имя из запроса сверяется со списком,
+ *  поэтому path traversal невозможен в принципе. */
+function listMapFiles(): MapFile[] {
+	let entries: string[];
+	try { entries = readdirSync(MAPS_DIR); } catch { return []; }
+	const out: MapFile[] = [];
+	for (const fname of entries) {
+		if (!fname.toLowerCase().endsWith(".spielmap")) continue;
+		let st;
+		try { st = statSync(join(MAPS_DIR, fname)); } catch { continue; }
+		if (!st.isFile()) continue;
+		out.push({
+			fname,
+			name: fname.slice(0, -".spielmap".length),
+			bytes: st.size,
+			mtimeMs: st.mtimeMs,
+		});
+	}
+	out.sort((a, b) => a.name.localeCompare(b.name));
+	return out;
+}
+
+async function mapMeta(f: MapFile): Promise<ServerMapMeta> {
+	const cached = mapMetaCache.get(f.fname);
+	if (cached && cached.mtimeMs === f.mtimeMs) return cached;
+	let tiles: number | null = null;
+	let world: number | null = null;
+	try {
+		const zip = await JSZip.loadAsync(await file(join(MAPS_DIR, f.fname)).arrayBuffer());
+		const infoEntry = zip.file("info.json");
+		if (infoEntry) {
+			const info = JSON.parse(await infoEntry.async("text")) as
+				{ tilecount?: unknown; economies?: unknown };
+			if (typeof info.tilecount === "number" && Number.isFinite(info.tilecount)) {
+				tiles = info.tilecount;
+			}
+			if (Array.isArray(info.economies)) {
+				let sum = 0;
+				let ok = true;
+				for (const v of info.economies) {
+					if (typeof v !== "number" || !Number.isFinite(v)) { ok = false; break; }
+					sum += v;
+				}
+				if (ok) world = Math.round(sum);
+			}
+		}
+	} catch { /* битый архив — карточка покажется без метаданных */ }
+	const meta: ServerMapMeta = { mtimeMs: f.mtimeMs, tiles, world };
+	mapMetaCache.set(f.fname, meta);
+	return meta;
+}
+
+async function mapPreview(f: MapFile): Promise<{ buf: ArrayBuffer; mime: string } | null> {
+	const cached = mapPreviewCache.get(f.fname);
+	if (cached && cached.mtimeMs === f.mtimeMs) return cached;
+	try {
+		const zip = await JSZip.loadAsync(await file(join(MAPS_DIR, f.fname)).arrayBuffer());
+		const entryName = Object.keys(zip.files)
+			.find(n => n.startsWith("map.") && !zip.files[n]!.dir);
+		if (!entryName) return null;
+		const entry = zip.file(entryName);
+		if (!entry) return null;
+		const buf = await entry.async("arraybuffer");
+		const out = { buf, mime: imageMime(entryName) };
+		if (buf.byteLength <= PREVIEW_CACHE_MAX_BYTES) {
+			mapPreviewCache.set(f.fname, { mtimeMs: f.mtimeMs, ...out });
+			while (mapPreviewCache.size > PREVIEW_CACHE_MAX) {
+				const oldest = mapPreviewCache.keys().next().value;
+				if (oldest === undefined) break;
+				mapPreviewCache.delete(oldest);
+			}
+		}
+		return out;
+	} catch {
+		return null;
+	}
+}
+
+
+
 
 // ======================= Завершение по соглашению =======================
 /** Экономика страны = сумма экономик её провинций. */
@@ -588,12 +702,14 @@ async function handleRequest(req: Request): Promise<Response> {
   const method = req.method;
 
   // ---------- Отдача статики из client/ ----------
-  const isApi =
-    pathname === "/auth" ||
-    pathname === "/me" ||
-    pathname === "/logout" ||
-    pathname === "/lobby" ||
-	/^\/lobby\/[A-Za-z0-9]+\/(join|events|map|start|state|orders|country|whoami|afk|rename|history|color|endvote|standings)$/.test(pathname);
+  	const isApi =
+		pathname === "/auth" ||
+		pathname === "/me" ||
+		pathname === "/logout" ||
+		pathname === "/lobby" ||
+		pathname === "/maps" ||
+		pathname === "/maps/preview" ||
+		/^\/lobby\/[A-Za-z0-9]+\/(join|events|map|map-pick|start|state|orders|country|whoami|afk|rename|history|color|endvote|standings)$/.test(pathname);
 
   if (!isApi) {
     if (pathname === "/video.webm") {
@@ -769,6 +885,8 @@ return withUsersLock(async () => {
     }
     const lobby = lobbies.get(code);
     if (!lobby) return json({ error: "Лобби не найдено" }, 404);
+	if (lobby.started) return json({ error: "Игра уже началась" }, 409);
+	if (lobby.gameOver) return json({ error: "Игра завершена" }, 409);
 
     const MAX_MAP_BYTES = 20 * 1024 * 1024;
     const declared = Number(req.headers.get("content-length") || 0);
@@ -790,6 +908,8 @@ return withUsersLock(async () => {
     }
 
     lobby.mapBuffer = buf;
+	// Смена карты обнуляет выбор стран: старые tileId могут не существовать.
+	lobby.countriesByUser.clear();
     lobby.mapVersion += 1;
     broadcastLobby(lobby);
 
@@ -816,6 +936,75 @@ return withUsersLock(async () => {
       },
     });
   }
+
+	// ---------- GET /maps — список карт на сервере ----------
+	if (method === "GET" && pathname === "/maps") {
+		const session = await requireAuth(req);
+		if (!session) return json({ error: "Не авторизован" }, 401);
+		const maps: MapListEntry[] = [];
+		for (const f of listMapFiles()) {
+			const meta = await mapMeta(f);
+			maps.push({ name: f.name, bytes: f.bytes, tiles: meta.tiles, world: meta.world });
+		}
+		const response: MapListResponse = { maps };
+		return json(response, 200, { "Cache-Control": "no-store" });
+	}
+
+	// ---------- GET /maps/preview?name=… — картинка карты из архива ----------
+	if (method === "GET" && pathname === "/maps/preview") {
+		const session = await requireAuth(req);
+		if (!session) return json({ error: "Не авторизован" }, 401);
+		const name = url.searchParams.get("name") ?? "";
+		const found = listMapFiles().find(f => f.name === name);
+		if (!found) return json({ error: "Карта не найдена на сервере" }, 404);
+		const prev = await mapPreview(found);
+		if (!prev) return json({ error: "Не удалось прочитать файл карты" }, 404);
+		return new Response(prev.buf, {
+			headers: {
+				"Content-Type": prev.mime,
+				"Content-Length": String(prev.buf.byteLength),
+				"Cache-Control": "private, max-age=300",
+				"X-Content-Type-Options": "nosniff",
+				"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+			},
+		});
+	}
+
+	// ---------- POST /lobby/:code/map-pick — взять карту с сервера ----------
+	const mapPickMatch = pathname.match(/^\/lobby\/([A-Za-z0-9]+)\/map-pick$/);
+	if (method === "POST" && mapPickMatch) {
+		const session = await requireAuth(req);
+		if (!session) return json({ error: "Не авторизован" }, 401);
+		const code = mapPickMatch[1]!.toUpperCase();
+		if (!LOBBY_CODE_RE.test(code)) {
+			return json({ error: "Некорректный код лобби" }, 400);
+		}
+		const lobby = lobbies.get(code);
+		if (!lobby) return json({ error: "Лобби не найдено" }, 404);
+		if (lobby.started) return json({ error: "Игра уже началась" }, 409);
+		if (lobby.gameOver) return json({ error: "Игра завершена" }, 409);
+
+		const body = (await parseBody(req)) as { name?: unknown };
+		const name = typeof body.name === "string" ? body.name : "";
+		const found = listMapFiles().find(f => f.name === name);
+		if (!found) return json({ error: "Карта не найдена на сервере" }, 404);
+		if (found.bytes > MAX_SERVER_MAP_BYTES) {
+			return json({ error: "Файл слишком большой" }, 413);
+		}
+		let buf: ArrayBuffer;
+		try {
+			buf = await file(join(MAPS_DIR, found.fname)).arrayBuffer();
+		} catch {
+			return json({ error: "Не удалось прочитать файл карты" }, 500);
+		}
+		if (buf.byteLength === 0) return json({ error: "Пустой файл" }, 400);
+
+		lobby.countriesByUser.clear();
+		lobby.mapBuffer = buf;
+		lobby.mapVersion += 1;
+		broadcastLobby(lobby);
+		return json({ success: true, version: lobby.mapVersion, name: found.name });
+	}
 
   // ---------- POST /lobby/:code/country — выбор страны ----------
   const countryMatch = pathname.match(/^\/lobby\/([A-Za-z0-9]+)\/country$/);

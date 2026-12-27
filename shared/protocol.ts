@@ -54,3 +54,14 @@ export interface StandingsResponse {
 	turn: number;
 	standings: StandingEntry[];
 }
+
+export interface MapListEntry {
+	name: string;            // имя файла без расширения
+	bytes: number;
+	tiles: number | null;    // из info.json, null если архив битый
+	world: number | null;    // сумма экономик
+}
+
+export interface MapListResponse {
+	maps: MapListEntry[];
+}

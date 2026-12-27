@@ -291,6 +291,37 @@
 "game.readyOver": "Партия завершена",
 
 "srv.badUsername": "Некорректное имя пользователя",
-"srv.requestTooBig": "Слишком большой запрос"
+"srv.requestTooBig": "Слишком большой запрос",
+
+"unit.kb": "КБ",
+"unit.mb": "МБ",
+"lobby.serverMaps": "Карты сервера",
+"lobby.economiesToggle": "Показывать экономики провинций",
+"lobby.galleryTitle": "Карты на сервере",
+"lobby.gallerySearch": "Поиск по названию…",
+"lobby.gallerySort": "Сортировка",
+"lobby.gallerySortName": "По имени",
+"lobby.gallerySortTiles": "По провинциям",
+"lobby.gallerySortSize": "По размеру",
+"lobby.galleryRefresh": "Обновить список",
+"lobby.galleryClose": "Закрыть",
+"lobby.galleryRetry": "Повторить",
+"lobby.galleryLoading": "Загрузка списка карт…",
+"lobby.galleryError": "Не удалось получить список карт",
+"lobby.galleryEmpty": "В папке data/maps пока нет карт.",
+"lobby.galleryEmptyHint": "Положите файлы .spielmap в data/maps на сервере и нажмите «Обновить список».",
+"lobby.galleryNoMatch": "По запросу ничего не найдено",
+"lobby.galleryCount": "{n} карт",
+"lobby.galleryTiles": "{n} пров.",
+"lobby.galleryWorld": "Σ {n}",
+"lobby.galleryPreviewAlt": "Превью карты {name}",
+"lobby.galleryNoPreview": "нет превью",
+"lobby.galleryNothingSelected": "Выберите карту из списка",
+"lobby.gallerySelected": "Выбрано: {name}",
+"lobby.galleryApply": "Выбрать карту",
+"lobby.galleryApplying": "Применение…",
+"lobby.galleryApplied": "Карта «{name}» загружена в лобби",
+"srv.mapNotFoundOnServer": "Карта не найдена на сервере",
+"srv.mapReadFailed": "Не удалось прочитать файл карты"
 
 }
